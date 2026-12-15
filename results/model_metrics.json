@@ -1,0 +1,20 @@
+[
+    {
+        "model_name": "Logistic Regression",
+        "training_rows": 5634,
+        "testing_rows": 1409,
+        "accuracy": 0.7395315826827538,
+        "precision": 0.5060240963855421,
+        "recall": 0.786096256684492,
+        "f1_score": 0.6157068062827226
+    },
+    {
+        "model_name": "Random Forest",
+        "training_rows": 5634,
+        "testing_rows": 1409,
+        "accuracy": 0.7750177430801988,
+        "precision": 0.5664335664335665,
+        "recall": 0.6497326203208557,
+        "f1_score": 0.6052303860523038
+    }
+]
