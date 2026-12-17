@@ -1943,7 +1943,7 @@ customer_id,model_name,predicted_churn,churn_probability,actual_churn
 8947-YRTDV,Random Forest,No,0.15333333333333332,No
 5419-JPRRN,Random Forest,Yes,0.97,Yes
 6142-VSJQO,Random Forest,Yes,0.6866666666666666,Yes
-9122-UMROB,Random Forest,No,0.280531746031746,No
+9122-UMROB,Random Forest,No,0.28053174603174597,No
 3298-QEICA,Random Forest,No,0.03333333333333333,No
 4879-GZLFH,Random Forest,Yes,0.62,No
 9448-REEVD,Random Forest,No,0.43,Yes
@@ -2071,7 +2071,7 @@ customer_id,model_name,predicted_churn,churn_probability,actual_churn
 3451-VAWLI,Random Forest,No,0.01,No
 6461-SZMCV,Random Forest,No,0.0,No
 4324-AHJKS,Random Forest,No,0.33,No
-2676-ISHSF,Random Forest,No,0.280531746031746,No
+2676-ISHSF,Random Forest,No,0.28053174603174597,No
 4877-TSOFF,Random Forest,No,0.12,No
 6917-YACBP,Random Forest,No,0.27,No
 5196-WPYOW,Random Forest,No,0.05,No
@@ -2345,7 +2345,7 @@ customer_id,model_name,predicted_churn,churn_probability,actual_churn
 4480-QQRHC,Random Forest,Yes,0.73,No
 0854-UYHZD,Random Forest,No,0.0033333333333333335,No
 1078-TDCRN,Random Forest,Yes,0.6666666666666666,No
-8203-XJZRC,Random Forest,Yes,0.5103756613756613,No
+8203-XJZRC,Random Forest,Yes,0.5103756613756615,No
 4450-YOOHP,Random Forest,No,0.16,No
 5220-AGAAX,Random Forest,No,0.0,No
 8051-HJRLT,Random Forest,Yes,0.72,Yes
@@ -2540,12 +2540,12 @@ customer_id,model_name,predicted_churn,churn_probability,actual_churn
 6907-FLBER,Random Forest,Yes,0.6,No
 9391-YZEJW,Random Forest,No,0.37666666666666665,No
 4654-ULTTN,Random Forest,No,0.013333333333333334,No
-4013-GUXND,Random Forest,Yes,0.6293730158730159,No
+4013-GUXND,Random Forest,Yes,0.629373015873016,No
 0680-DFNNY,Random Forest,Yes,0.9566666666666667,Yes
 7673-LPRNY,Random Forest,No,0.15666666666666668,No
 4139-SUGLD,Random Forest,No,0.13333333333333333,Yes
 1428-IEDPR,Random Forest,No,0.3233333333333333,No
-4211-MMAZN,Random Forest,Yes,0.5103756613756613,Yes
+4211-MMAZN,Random Forest,Yes,0.5103756613756615,Yes
 9734-YWGEX,Random Forest,Yes,0.76,Yes
 3838-OZURD,Random Forest,Yes,0.5566666666666666,Yes
 6161-ERDGD,Random Forest,No,0.2833333333333333,No
@@ -2590,7 +2590,7 @@ customer_id,model_name,predicted_churn,churn_probability,actual_churn
 4002-BQWPQ,Random Forest,No,0.21,No
 6743-HHQPF,Random Forest,No,0.31,No
 2091-MJTFX,Random Forest,No,0.22333333333333333,Yes
-2111-DWYHN,Random Forest,Yes,0.6302142857142858,No
+2111-DWYHN,Random Forest,Yes,0.6302142857142861,No
 0281-CNTZX,Random Forest,No,0.006666666666666667,No
 8313-NDOIA,Random Forest,Yes,0.8366666666666667,No
 2996-XAUVF,Random Forest,No,0.08666666666666667,No
@@ -2733,7 +2733,7 @@ customer_id,model_name,predicted_churn,churn_probability,actual_churn
 3957-LXOLK,Random Forest,Yes,0.63,Yes
 9313-CDOGY,Random Forest,No,0.03666666666666667,No
 3146-MSEGF,Random Forest,No,0.01,No
-6569-KTMDU,Random Forest,No,0.4671666666666668,No
+6569-KTMDU,Random Forest,No,0.46716666666666656,No
 1269-FOYWN,Random Forest,No,0.0,No
 7760-OYPDY,Random Forest,Yes,0.9133333333333333,Yes
 8677-HDZEE,Random Forest,No,0.27666666666666667,No
@@ -2812,7 +2812,7 @@ customer_id,model_name,predicted_churn,churn_probability,actual_churn
 0254-KCJGT,Random Forest,No,0.08,No
 6723-CEGQI,Random Forest,No,0.056666666666666664,No
 5296-PSYVW,Random Forest,No,0.0,No
-7302-ZHMHP,Random Forest,No,0.4671666666666668,No
+7302-ZHMHP,Random Forest,No,0.46716666666666656,No
 6357-JJPQT,Random Forest,Yes,0.9466666666666667,No
 5501-TVMGM,Random Forest,Yes,0.8733333333333333,No
 6778-EICRF,Random Forest,No,0.09333333333333334,No

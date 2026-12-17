@@ -1,26 +1,14 @@
-import os
 from pathlib import Path
 
 import pandas as pd
-from dotenv import load_dotenv
-from sqlalchemy import create_engine, text
-from sqlalchemy.engine import URL
+from sqlalchemy import text
+
+from db_config import get_engine
 
 
-# 1. Load database configuration
+# 1. Database connection (settings are read from .env in db_config.py)
 PROJECT_DIR = Path(__file__).resolve().parent
-load_dotenv(PROJECT_DIR / ".env")
-
-database_url = URL.create(
-    drivername="postgresql+psycopg2",
-    username=os.getenv("DB_USER"),
-    password=os.getenv("DB_PASSWORD"),
-    host=os.getenv("DB_HOST"),
-    port=int(os.getenv("DB_PORT")),
-    database=os.getenv("DB_NAME"),
-)
-
-engine = create_engine(database_url)
+engine = get_engine()
 
 
 # 2. Load the cleaned dataset

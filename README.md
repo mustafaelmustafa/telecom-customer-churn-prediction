@@ -1,262 +1,151 @@
 # Telekom Müşteri Kaybı (Churn) Tahmin Sistemi
 
-## 1. Proje Hakkında
+**Ders:** Veritabanı ve Makine Öğrenmesi Entegrasyonu
+**Hazırlayan:** Mustafa El Mustafa (240404941)
 
-Bu proje, telekomünikasyon sektöründe müşteri kaybı (Customer Churn) riskini analiz etmek ve tahmin etmek amacıyla geliştirilmiştir.
+Bu projede bir telekom şirketinin müşterilerinden hangilerinin şirketten ayrılabileceğini tahmin eden bir sistem geliştirdim. Veriyi PostgreSQL veritabanında saklıyorum. Makine öğrenmesi modeli bu veriyi CSV dosyasından değil, doğrudan veritabanından SQL sorgusuyla alıyor. Modelin ürettiği sonuçlar da yeniden PostgreSQL'e kaydediliyor ve web arayüzünde oradan okunarak gösteriliyor. Böylece veritabanı ile model arasında iki yönlü bir veri akışı kurmuş oldum.
 
-Sistem, müşteri bilgilerini PostgreSQL veritabanında saklar, SQL sorguları aracılığıyla verileri alır ve makine öğrenmesi algoritmaları kullanarak müşterilerin hizmetten ayrılma olasılığını tahmin eder.
+Seçtiğim senaryo: PostgreSQL üzerinden çekilen veri ile sınıflandırma modeli geliştirilmesi (müşteri risk sınıflandırması).
 
-Proje kapsamında PostgreSQL, Python, Flask REST API, Streamlit ve Scikit-learn teknolojileri birlikte kullanılmıştır.
+- Medium yazısı: (link eklenecek)
+- Demo videosu: (link eklenecek)
 
-## 2. Projenin Amacı
+## Veri seti
 
-Telekomünikasyon şirketleri için müşteri kaybını önceden tahmin etmek önemli bir problemdir.
+Kaggle'daki [Telco Customer Churn](https://www.kaggle.com/datasets/blastchar/telco-customer-churn) veri setini kullandım. Veri setinde 7.043 müşteri ve 21 sütun var. Hedef sütun `Churn`: müşterinin ayrılıp ayrılmadığını gösteriyor. Müşterilerin 1.869'u (%26,5) ayrılmış, 5.174'ü kalmış.
 
-Bu projenin temel amaçları:
+## Sistem mimarisi
 
-- Müşteri verilerini ilişkisel bir veritabanında saklamak.
-- SQL sorguları ile verileri doğrudan veritabanından almak.
-- Makine öğrenmesi modelleri kullanarak müşteri kaybını tahmin etmek.
-- Modellerin performansını karşılaştırmak.
-- Yeni müşteri profilleri için tahmin üretmek.
-- Tahmin sonuçlarını tekrar PostgreSQL veritabanına kaydetmek.
-- Sonuçları kullanıcı dostu bir web arayüzünde göstermek.
+Sistem tek bir makinede çalışıyor ve dört parçadan oluşuyor:
 
-## 3. Kullanılan Teknolojiler
+1. **PostgreSQL:** müşteri verisini ve model sonuçlarını saklar.
+2. **Eğitim betiği (`train_models.py`):** veriyi SQL ile çeker, modelleri eğitir ve sonuçları veritabanına yazar.
+3. **Flask REST API (port 5000):** veritabanından sonuçları okur ve yeni müşteri için tahmin üretir.
+4. **Streamlit arayüzü (port 8501):** API'ye HTTP/JSON ile istek atar ve sonuçları gösterir.
 
-| Teknoloji | Kullanım Amacı |
-|---|---|
+Arayüz veritabanına doğrudan bağlanmaz. Bütün istekler API üzerinden gider, API de PostgreSQL'e SQL ile bağlanır. API ve arayüz aynı Docker konteynerinde çalışır.
 
-| Python | Ana programlama dili |
+![Mimari diyagram](diagrams/architecture.png)
 
-| PostgreSQL | İlişkisel veritabanı |
+## Projede gösterilen adımlar
 
-| Flask | Backend ve REST API |
+### 1. Verinin veritabanında saklanması
 
-| Streamlit | Web arayüzü |
+Kaggle dosyasındaki 21 sütunu normalizasyon için üç tabloya ayırdım. Her tablo tek bir konuyu tutuyor ve hepsi `customer_id` ile birbirine 1:1 bağlı:
 
-| Pandas | Veri işleme |
+- `customers`: cinsiyet, yaş grubu, partner ve bakmakla yükümlü olduğu kişi bilgisi
+- `subscriptions`: sözleşme tipi, abonelik süresi, ödeme yöntemi, ücretler ve hedef sütun `churn`
+- `service_details`: telefon, internet ve ek hizmetler
 
-| NumPy | Sayısal işlemler |
+Model sonuçları için üç tablo daha var:
 
-| Scikit-learn | Makine öğrenmesi |
+- `model_runs`: her eğitimin metrikleri ve süreleri
+- `churn_predictions`: test setindeki her müşteri için modelin tahmini ve olasılığı
+- `live_customer_predictions`: web arayüzünden girilen yeni müşterilerin tahminleri
 
-| Altair | Veri görselleştirme |
+Tablolarda primary key, foreign key ve CHECK kısıtları kullandım. Örneğin `churn` sütunu sadece `Yes` veya `No` olabilir. API'nin sık kullandığı sorgular için üç indeks ekledim. Tüm tanımlar `sql/schema.sql` dosyasında.
 
-| Joblib | Eğitilmiş modellerin saklanması |
+![ER diyagramı](diagrams/er_diagram.png)
 
-| Docker | Uygulamanın konteyner ortamında çalıştırılması |
-| Swagger / Postman | API testleri |
+### 2. Verinin model için çekilmesi
 
-## 4. Veri Seti
+`train_models.py`, üç tabloyu JOIN ile birleştiren SQL sorgusunu çalıştırıyor ve her müşteri için tek bir satır elde ediyor. Sorgu `sql/training_query.sql` dosyasında. CSV dosyası sadece verinin bir kez veritabanına aktarılması için kullanıldı.
 
-Projede IBM Telco Customer Churn veri seti kullanılmıştır.
+### 3. Veri ön işleme
 
-- Toplam kayıt sayısı: 7.043
-- Toplam sütun sayısı: 21
-- Hedef değişken: `Churn`
-- Sınıflar: `Yes` ve `No`
+- Metin sütunlarındaki boşlukları temizledim.
+- `TotalCharges` sütununu sayıya çevirdim. Abonelik süresi 0 ay olan 11 müşteride bu değer boştu, bu yüzden 0 yaptım.
+- Metin sütunlarını `OneHotEncoder` ile sayısal hale getirdim.
+- Logistic Regression için sayısal sütunları `StandardScaler` ile ölçekledim. Random Forest ölçeklemeye ihtiyaç duymadığı için orada kullanmadım.
 
-### Veri Ön İşleme
+### 4. Kullanılan algoritmalar
 
-Veri setindeki `TotalCharges` sütunu sayısal veri tipine dönüştürülmüştür.
+Logistic Regression ve Random Forest kullandım. Logistic Regression basit ve yorumlanabilir bir temel model. Random Forest ise değişkenler arasındaki doğrusal olmayan ilişkileri yakalayabiliyor. Ayrılan müşteriler daha az olduğu için iki modelde de `class_weight="balanced"` kullandım.
 
-Sıfır aylık kullanım süresine sahip müşterilerden kaynaklanan 11 boş değer, ilgili müşterilerin toplam ücretinin sıfır olması nedeniyle `0.0` olarak doldurulmuştur.
+### 5. Modelin eğitilmesi ve test edilmesi
 
-Temizlenen veri PostgreSQL veritabanına aktarılmıştır.
-
-## 5. Veritabanı Tasarımı
-
-Veritabanının adı `telecom_churn` olarak belirlenmiştir.
-
-Sistem aşağıdaki beş ana tablodan oluşmaktadır:
-
-| Tablo | Açıklama |
-|---|---|
-| `customers` | Müşteri temel bilgilerini saklar. |
-| `subscriptions` | Abonelik ve faturalandırma bilgilerini saklar. |
-| `service_details` | Müşterilerin kullandığı telekomünikasyon hizmetlerini saklar. |
-| `model_runs` | Model eğitim ve değerlendirme sonuçlarını saklar. |
-| `churn_predictions` | Müşteri tahmin sonuçlarını saklar. |
-
-Tablolar arasında Primary Key ve Foreign Key ilişkileri kullanılmıştır.
-
-Ayrıca tahmin sorgularını desteklemek amacıyla birleşik bir veritabanı indeksi oluşturulmuştur.
-
-## 6. Makine Öğrenmesi Süreci
-
-Projede iki sınıflandırma algoritması kullanılmıştır:
-
-1. Logistic Regression
-2. Random Forest
-
-İşlem aşamaları:
-
-1. Müşteri verilerini PostgreSQL veritabanından SQL JOIN sorguları ile almak.
-2. Verileri model eğitimine uygun hâle getirmek.
-3. Eğitim ve test veri kümelerini oluşturmak.
-4. İki makine öğrenmesi modelini eğitmek.
-5. Modellerin performansını değerlendirmek.
-6. Tahmin sonuçlarını ve model bilgilerini veritabanına kaydetmek.
-7. Yeni müşteri profilleri için tahmin üretmek.
-
-### Eğitim ve Test Verileri
-
-- Eğitim verisi: 5.634 kayıt (%80)
-- Test verisi: 1.409 kayıt (%20)
-- Stratified train-test split yöntemi kullanılmıştır.
-
-## 7. Model Performans Sonuçları
-
-Modellerin aynı test veri kümesi üzerinde elde edilen sonuçları:
+Verinin %80'iyle (5.634 müşteri) eğittim, %20'siyle (1.409 müşteri) test ettim. Ayırımı stratified yaptım, yani iki tarafta da ayrılan müşteri oranı aynı. `random_state=42` kullandığım için sonuçlar her çalıştırmada aynı çıkıyor.
 
 | Metrik | Logistic Regression | Random Forest |
 |---|---:|---:|
-
 | Accuracy | %73,95 | %77,50 |
-
 | Precision | %50,60 | %56,64 |
-
 | Recall | %78,61 | %64,97 |
-
 | F1-score | %61,57 | %60,52 |
 
-Random Forest modeli Accuracy ve Precision açısından daha yüksek sonuçlar elde etmiştir.
+Random Forest'ın accuracy değeri daha yüksek. Logistic Regression ise gerçekten ayrılan müşterilerin daha fazlasını yakalıyor (recall %78,6). Bir şirket için ayrılacak müşteriyi kaçırmak daha maliyetli olduğundan bu problemde recall daha önemli.
 
-Logistic Regression modeli ise Recall açısından daha yüksek performans göstermiştir.
+### 6. Sonuçların sistemde gösterilmesi
 
-## 8. Sistem Mimarisi
+Eğitim bittiğinde metrikler `model_runs` tablosuna, test tahminleri `churn_predictions` tablosuna yazılıyor. Bu kayıtlar tek bir transaction içinde yapılıyor: ya hepsi kaydediliyor ya hiçbiri. Web arayüzü bu sonuçları API üzerinden veritabanından okuyor. Arayüzden yeni bir müşteri girildiğinde API tahmini yapıyor ve sonucu `live_customer_predictions` tablosuna kaydediyor.
 
-Sistem üç temel katmandan oluşmaktadır:
+## Veri yapısının işlem süresine etkisi
 
-**Frontend:** Streamlit kullanılarak kullanıcı arayüzü geliştirilmiştir.
+`benchmark_data_structure.py` ile aynı 7.043 satırı üç farklı yapıdan okuyup PostgreSQL'in çalışma süresini ölçtüm:
 
-**Backend:** Flask REST API, kullanıcı arayüzü ile veritabanı ve tahmin süreçleri arasındaki iletişimi sağlar.
+| Veri yapısı | Ortalama süre | Model doğruluğu |
+|---|---:|---|
+| Normalize yapı (3 tablo JOIN) | ~13,6 ms | aynı |
+| Tek düz tablo | ~5,8 ms | aynı |
+| Materialized view | ~5,9 ms | aynı |
 
-**Veritabanı ve Makine Öğrenmesi:** PostgreSQL müşteri ve tahmin verilerini saklar. Scikit-learn modelleri müşteri kaybı tahmini üretir.
+Normalize yapıda JOIN olduğu için sorgu daha yavaş, ama fark birkaç milisaniye. Model aynı veriyi gördüğü için doğruluk değişmiyor. Yani veri yapısı bu projede modelin performansını değil, sadece veri okuma süresini etkiliyor.
 
-### Veri Akışı
+## Kurulum ve çalıştırma
 
-PostgreSQL → SQL Sorguları → Veri Ön İşleme → Model Eğitimi → Model Değerlendirme → Tahmin Sonuçları → PostgreSQL → Flask REST API → Streamlit.
+Gerekenler: Python 3.13, PostgreSQL 16, Docker Desktop.
 
-## 9. Proje Dosya Yapısı
+1. `.env.example` dosyasını `.env` olarak kopyalayıp kendi PostgreSQL bilgilerinizi yazın. `.env` dosyası şifre içerdiği için GitHub'a yüklenmiyor.
 
-# yapay zeka yaptı 
-```text
-Telecom_Churn_Project/
-│
-├── backend/
-│   └── api.py
-│
-├── data/
-│   ├── Telco-Customer-Churn.csv
-│   └── Telco-Customer-Churn-cleaned.csv
-│
-├── models/
-│   ├── logistic_regression.joblib
-│   └── random_forest.joblib
-│
-├── results/
-│   ├── model_metrics.json
-│   └── test_predictions.csv
-│
-├── app.py
-├── Dockerfile
-├── docker-compose.yml
-├── requirements.txt
-├── .gitignore
-├── .dockerignore
-│
-├── inspect_dataset.py
-├── prepare_data.py
-├── test_db_connection.py
-├── load_data_to_db.py
-├── fetch_training_data.py
-├── train_models.py
-└── save_results_to_db.py
+2. Python ortamını kurun:
+
+```bash
+python -m venv .venv
+.venv\Scripts\activate
+pip install -r requirements.txt
 ```
 
-## 10. Docker ile Çalıştırma
+3. Veritabanını hazırlayın ve modeli eğitin:
 
-### Gereksinimler
-
-- Docker Desktop
-- PostgreSQL
-- Python bağımlılıkları
-- Yerel ortam değişkenleri için `.env` dosyası
-
-Mevcut Docker yapılandırması uygulamayı konteyner içerisinde çalıştırır ve önceden oluşturulmuş PostgreSQL konteynerine bağlanır.
-
-### PostgreSQL Konteynerini Başlatma
-
-```powershell
-docker start postgres-db
+```bash
+python test_db_connection.py
+python setup_database.py
+python prepare_data.py
+python load_data_to_db.py
+python train_models.py
+python benchmark_data_structure.py
 ```
 
-### Uygulamayı Oluşturma ve Başlatma
+`load_data_to_db.py` sadece boş bir veritabanında bir kez çalıştırılmalı.
 
-Proje ana dizininde:
+4. Uygulamayı Docker ile başlatın. PostgreSQL bilgisayarda 5432 portunda çalışıyor olmalı; konteyner ona `host.docker.internal` adresiyle bağlanıyor.
 
-```powershell
-docker compose up -d --build
+```bash
+docker compose up --build
 ```
 
-### Uygulamaya Erişim
+- Web arayüzü: http://localhost:8501
+- API: http://localhost:5000/api
+- Swagger dokümantasyonu: http://localhost:5000/api-docs/swagger-ui
 
-Streamlit:
+Durdurmak için `Ctrl + C` veya `docker compose down`. Model yeniden eğitildiğinde yeni model dosyalarının konteynere girmesi için `docker compose up --build` tekrar çalıştırılmalı.
 
-`http://localhost:8501`
+## Dosyalar
 
-Flask REST API:
+- `sql/schema.sql`: tablolar, kısıtlar ve indeksler
+- `sql/training_query.sql`: modelin kullandığı JOIN sorgusu
+- `db_config.py`: bütün betiklerin kullandığı ortak veritabanı bağlantısı
+- `prepare_data.py`: veri temizleme
+- `setup_database.py`: tabloları oluşturma
+- `load_data_to_db.py`: veriyi PostgreSQL'e aktarma
+- `fetch_training_data.py`: SQL ile veri çekmeyi test etme
+- `train_models.py`: eğitim, test ve sonuçları veritabanına yazma
+- `benchmark_data_structure.py`: veri yapısı süre ölçümü
+- `backend/api.py`: Flask REST API
+- `app.py`: Streamlit web arayüzü
+- `diagrams/`: mimari diyagram ve ER diyagramı
+- `Dockerfile`, `docker-compose.yml`: Docker kurulumu
 
-`http://localhost:5000`
+## Sınırlılıklar ve geliştirme önerileri
 
-Swagger UI:
-
-`http://localhost:5000/api-docs/swagger-ui`
-
-### Uygulamayı Durdurma
-
-```powershell
-docker compose down
-```
-
-Bu komut uygulama konteynerini durdurur. Ayrı olarak çalışan PostgreSQL konteynerini silmez.
-
-## 11. API Testleri
-
-API uç noktaları Swagger UI veya Postman üzerinden test edilebilir.
-
-| HTTP Method | Endpoint | Açıklama |
-|---|---|---|
-| GET | `/api/health` | API ve veritabanı bağlantısını kontrol eder. |
-| GET | `/api/models` | Kullanılabilir modelleri listeler. |
-| GET | `/api/models/summary` | Seçilen modelin performans bilgilerini getirir. |
-| GET | `/api/customers/high-risk` | Yüksek riskli müşterileri getirir. |
-| GET | `/api/predictions/history` | Kayıtlı tahmin geçmişini getirir. |
-| POST | `/api/predict` | Yeni müşteri profili için tahmin üretir. |
-
-## 12. Risk Seviyeleri
-
-Sistem, tahmin edilen müşteri kaybı olasılığına göre üç risk seviyesi kullanır:
-
-- **High Risk:** Olasılık %70 veya üzerindedir.
-- **Medium Risk:** Olasılık %40 veya üzerindedir ve %70'in altındadır.
-- **Low Risk:** Olasılık %40'ın altındadır.
-
-Tahmin sonuçları makine öğrenmesi modelinin hesapladığı olasılık değerleridir. Gelecekteki müşteri davranışını kesin olarak garanti etmez.
-
-## 13. Projenin Sınırlılıkları
-
-- Model performansı kullanılan veri setinin kalitesine bağlıdır.
-- Geçmiş test sonuçları gelecekteki performansı garanti etmez.
-- Tahmin edilen olasılıklar kesin müşteri davranışları değildir.
-- Yeni müşterilerin gerçek hayatta hizmetten ayrılıp ayrılmadığı sistem tarafından otomatik olarak doğrulanmaz.
-
-## 14. Sonuçççççççççççççççç
-
-Bu proje kapsamında ilişkisel veritabanı yönetimi, SQL sorguları, veri ön işleme, makine öğrenmesi, REST API geliştirme ve web uygulaması teknolojileri tek bir sistemde birleştirilmiştir.
-
-Geliştirilen sistem, PostgreSQL veritabanından alınan verilerle makine öğrenmesi modellerinin eğitilmesini, müşteri kaybı tahminlerinin üretilmesini ve sonuçların kullanıcı arayüzünde görüntülenmesini sağlamaktadır.
-
-Proje, veritabanı ve makine öğrenmesi entegrasyonunu uygulamalı olarak göstermektedir.,,,
+Veri seti küçük ve tek bir zamana ait. Precision değerleri düşük, yani modeller bazı müşteriler için yanlış alarm veriyor. İleride hiperparametre ayarı (GridSearchCV) yapılabilir, yeni veri geldikçe model otomatik olarak yeniden eğitilebilir ve PostgreSQL de Docker Compose'a eklenebilir. Sistem şu an tek makinede çalışıyor; daha büyük veri için okuma replikaları ve tablo bölümleme (partitioning) kullanılabilir.

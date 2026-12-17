@@ -1,0 +1,40 @@
+{
+    "repeats": 20,
+    "timing": {
+        "A. Normalized (3-table JOIN)": {
+            "median_fetch_ms": 56.87,
+            "min_fetch_ms": 52.15,
+            "db_execution_ms": 13.59,
+            "top_plan_node": "Sort"
+        },
+        "B. Denormalized flat table": {
+            "median_fetch_ms": 46.69,
+            "min_fetch_ms": 45.49,
+            "db_execution_ms": 5.8,
+            "top_plan_node": "Sort"
+        },
+        "C. Materialized view": {
+            "median_fetch_ms": 45.75,
+            "min_fetch_ms": 45.4,
+            "db_execution_ms": 5.89,
+            "top_plan_node": "Sort"
+        }
+    },
+    "accuracy": {
+        "A. Normalized (3-table JOIN)": {
+            "Logistic Regression": 0.7395,
+            "Random Forest": 0.775
+        },
+        "B. Denormalized flat table": {
+            "Logistic Regression": 0.7395,
+            "Random Forest": 0.775
+        }
+    },
+    "storage_bytes": {
+        "customers": 770048,
+        "subscriptions": 1056768,
+        "service_details": 1073152,
+        "bench_customers_flat": 1810432,
+        "bench_customers_mv": 1581056
+    }
+}

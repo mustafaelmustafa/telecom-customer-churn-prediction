@@ -6,7 +6,16 @@
         "accuracy": 0.7395315826827538,
         "precision": 0.5060240963855421,
         "recall": 0.786096256684492,
-        "f1_score": 0.6157068062827226
+        "f1_score": 0.6157068062827226,
+        "confusion_matrix": {
+            "tn": 748,
+            "fp": 287,
+            "fn": 80,
+            "tp": 294
+        },
+        "data_fetch_seconds": 0.1013,
+        "training_seconds": 0.0668,
+        "model_run_id": 9
     },
     {
         "model_name": "Random Forest",
@@ -15,6 +24,15 @@
         "accuracy": 0.7750177430801988,
         "precision": 0.5664335664335665,
         "recall": 0.6497326203208557,
-        "f1_score": 0.6052303860523038
+        "f1_score": 0.6052303860523038,
+        "confusion_matrix": {
+            "tn": 849,
+            "fp": 186,
+            "fn": 131,
+            "tp": 243
+        },
+        "data_fetch_seconds": 0.1013,
+        "training_seconds": 0.4858,
+        "model_run_id": 10
     }
 ]

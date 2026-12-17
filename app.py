@@ -1,8 +1,8 @@
-"""Telecom Customer Churn Prediction System - Streamlit frontend.
+"""Telekom Müşteri Kaybı (Churn) Tahmin Sistemi - Streamlit arayüzü.
 
-The UI intentionally uses only values returned by the Flask API. Historical
-hold-out metrics and newly submitted predictions are shown as separate data
-sets to avoid mixing evaluation results with live assessments.
+Arayüz yalnızca Flask REST API'nin döndürdüğü verileri kullanır. API ise
+tüm verileri PostgreSQL'den okur ve yeni tahminleri tekrar PostgreSQL'e
+yazar. Geçmiş test sonuçları ile yeni müşteri tahminleri ayrı tutulur.
 """
 
 from __future__ import annotations
@@ -17,40 +17,56 @@ import requests
 import streamlit as st
 
 
-# -----------------------------------------------------------------------------
-# Application configuration
-# -----------------------------------------------------------------------------
+# =============================================================================
+# 1. Uygulama ayarları
+# =============================================================================
 
 st.set_page_config(
-    page_title="Telecom Customer Churn Prediction System",
-    page_icon="T",
+    page_title="Churn Tahmin Sistemi",
+    page_icon="📡",
     layout="wide",
     initial_sidebar_state="expanded",
 )
 
 API_URL = os.getenv("API_BASE_URL", "http://127.0.0.1:5000/api").rstrip("/")
 MODEL_NAMES = ["Logistic Regression", "Random Forest"]
-PAGE_NAMES = [
-    "Overview",
-    "New customer assessment",
-    "At-risk customers",
-    "Prediction register",
-    "Model evaluation",
-]
+
+PAGES = {
+    "overview": "Genel bakış",
+    "predict": "Yeni müşteri tahmini",
+    "risk": "Riskli müşteriler",
+    "register": "Tahmin kayıtları",
+    "evaluation": "Model değerlendirme",
+    "database": "Veritabanı ve veri akışı",
+}
+
+# Renk sistemi: tek bir ana renk (indigo), ikinci model için turkuaz,
+# risk seviyeleri için yeşil / turuncu / kırmızı.
+COLORS = {
+    "primary": "#4f46e5",
+    "teal": "#0d9488",
+    "ink": "#0f172a",
+    "muted": "#64748b",
+    "line": "#e2e8f0",
+    "high": "#e11d48",
+    "medium": "#f59e0b",
+    "low": "#10b981",
+}
+MODEL_COLORS = [COLORS["primary"], COLORS["teal"]]
 
 st.session_state.setdefault("last_prediction", None)
-st.session_state.setdefault("last_prediction_model", None)
+st.session_state.setdefault("page", "overview")
 
 
-# -----------------------------------------------------------------------------
-# Flask API client
-# -----------------------------------------------------------------------------
+# =============================================================================
+# 2. Flask API istemcisi
+# =============================================================================
 
 class APIError(RuntimeError):
-    """Raised when the frontend cannot retrieve a valid response from Flask."""
+    """Flask API'den geçerli bir yanıt alınamadığında kullanılır."""
 
 
-def _request_error_message(response: requests.Response | None, fallback: str) -> str:
+def _error_message(response: requests.Response | None, fallback: str) -> str:
     if response is not None:
         try:
             payload = response.json()
@@ -67,30 +83,20 @@ def _request_error_message(response: requests.Response | None, fallback: str) ->
 
 def api_get(endpoint: str, params: dict[str, Any] | None = None) -> Any:
     try:
-        response = requests.get(
-            f"{API_URL}/{endpoint.lstrip('/')}",
-            params=params,
-            timeout=25,
-        )
+        response = requests.get(f"{API_URL}/{endpoint.lstrip('/')}", params=params, timeout=25)
         response.raise_for_status()
         return response.json()
     except requests.RequestException as exc:
-        response = getattr(exc, "response", None)
-        raise APIError(_request_error_message(response, str(exc))) from exc
+        raise APIError(_error_message(getattr(exc, "response", None), str(exc))) from exc
 
 
 def api_post(endpoint: str, payload: dict[str, Any]) -> Any:
     try:
-        response = requests.post(
-            f"{API_URL}/{endpoint.lstrip('/')}",
-            json=payload,
-            timeout=35,
-        )
+        response = requests.post(f"{API_URL}/{endpoint.lstrip('/')}", json=payload, timeout=35)
         response.raise_for_status()
         return response.json()
     except requests.RequestException as exc:
-        response = getattr(exc, "response", None)
-        raise APIError(_request_error_message(response, str(exc))) from exc
+        raise APIError(_error_message(getattr(exc, "response", None), str(exc))) from exc
 
 
 @st.cache_data(ttl=60, show_spinner=False)
@@ -109,24 +115,15 @@ def get_summary(model_name: str) -> dict[str, Any]:
 
 
 @st.cache_data(ttl=30, show_spinner=False)
-def get_high_risk(
-    model_name: str,
-    minimum_probability: float,
-    limit: int,
-) -> list[dict[str, Any]]:
+def get_high_risk(model_name: str, minimum_probability: float, limit: int) -> list[dict[str, Any]]:
     return api_get(
         "customers/high-risk",
-        {
-            "model_name": model_name,
-            "min_probability": minimum_probability,
-            "limit": limit,
-        },
+        {"model_name": model_name, "min_probability": minimum_probability, "limit": limit},
     )
 
 
 @st.cache_data(ttl=15, show_spinner=False)
 def get_high_risk_stats(model_name: str, minimum_probability: float) -> dict[str, Any]:
-    """Return full-test-set counts without the table display limit."""
     return api_get(
         "customers/high-risk/summary",
         {"model_name": model_name, "min_probability": minimum_probability},
@@ -135,337 +132,188 @@ def get_high_risk_stats(model_name: str, minimum_probability: float) -> dict[str
 
 @st.cache_data(ttl=20, show_spinner=False)
 def get_history(model_name: str, limit: int) -> list[dict[str, Any]]:
-    return api_get(
-        "predictions/history",
-        {"model_name": model_name, "limit": limit},
-    )
+    return api_get("predictions/history", {"model_name": model_name, "limit": limit})
 
 
-# -----------------------------------------------------------------------------
-# Visual system: restrained navy, teal, warm amber, white and soft grey.
-# -----------------------------------------------------------------------------
+@st.cache_data(ttl=30, show_spinner=False)
+def get_database_overview() -> dict[str, Any]:
+    return api_get("database/overview")
+
+
+@st.cache_data(ttl=60, show_spinner=False)
+def get_benchmark() -> dict[str, Any]:
+    return api_get("benchmark")
+
+
+# =============================================================================
+# 3. Görsel tasarım (CSS)
+# =============================================================================
 
 st.markdown(
     """
     <style>
+    @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
+
     :root {
-        --navy: #102d46;
-        --navy-light: #1b4963;
-        --teal: #16877f;
-        --teal-pale: #e7f3f1;
-        --ink: #1d2b38;
-        --muted: #687887;
-        --line: #e1e7ec;
-        --canvas: #f3f6f8;
-        --white: #ffffff;
-        --amber: #c28a35;
-        --red: #b64f4c;
-        --green: #287a60;
+        --bg: #f5f7fb;
+        --card: #ffffff;
+        --ink: #0f172a;
+        --muted: #64748b;
+        --line: #e2e8f0;
+        --primary: #4f46e5;
+        --primary-soft: #eef2ff;
+        --teal: #0d9488;
+        --high: #e11d48;
+        --medium: #f59e0b;
+        --low: #10b981;
+        --radius: 16px;
+        --shadow: 0 1px 2px rgba(15,23,42,.04), 0 8px 24px rgba(15,23,42,.06);
     }
 
-    html, body, [class*="css"] {
-        font-family: Inter, "Segoe UI", Arial, sans-serif;
+    html, body, .stApp, [class*="css"], button, input, textarea, select {
+        font-family: "Inter", "Segoe UI", system-ui, sans-serif !important;
     }
-
-    .stApp { background: var(--canvas); color: var(--ink); }
-    [data-testid="stHeader"] { background: rgba(243,246,248,.98); }
-    [data-testid="stAppViewContainer"] > .main { background: var(--canvas); }
-    [data-testid="stMarkdownContainer"] { overflow: visible !important; }
-    .block-container {
-        max-width: 1540px;
-        /* Streamlit keeps a fixed toolbar above the page.  Leave enough room
-           so the brand card is never drawn underneath it. */
-        padding-top: 3.35rem !important;
-        padding-bottom: 2.5rem;
-        padding-left: 2.1rem;
-        padding-right: 2.1rem;
-    }
-
-    /* Sidebar */
-    [data-testid="stSidebar"] {
-        background: var(--navy);
-        border-right: 1px solid #25435b;
-    }
-    [data-testid="stSidebar"] > div:first-child { background: var(--navy); }
-    [data-testid="stSidebar"] [data-testid="stMarkdownContainer"] p,
-    [data-testid="stSidebar"] [data-testid="stCaptionContainer"] {
-        color: #c2d1dc !important;
-    }
-    [data-testid="stSidebar"] hr { border-color: #345168; }
-    [data-testid="stSidebar"] label,
-    [data-testid="stSidebar"] [data-testid="stWidgetLabel"] p {
-        color: #dbe5ed !important;
-    }
-    [data-testid="stSidebar"] [data-testid="stRadio"] > label { display: none; }
-    [data-testid="stSidebar"] [role="radiogroup"] { gap: .24rem; }
-    [data-testid="stSidebar"] [role="radiogroup"] label {
-        padding: .47rem .58rem;
-        border-radius: 7px;
-        color: #e6eef4 !important;
-        transition: background .15s ease;
-    }
-    [data-testid="stSidebar"] [role="radiogroup"] label:hover {
-        background: rgba(255,255,255,.08);
-    }
-    [data-testid="stSidebar"] [role="radiogroup"] label p {
-        color: #e6eef4 !important;
-        font-size: .91rem;
-        font-weight: 550;
-    }
-    [data-testid="stSidebar"] [data-testid="stSelectbox"] label {
-        color: #dbe5ed !important;
-    }
-
-    /* Make all select controls readable, including the dark sidebar. */
-    [data-baseweb="select"] > div {
-        background: #ffffff !important;
-        border: 1px solid #d4dde5 !important;
-        border-radius: 7px !important;
-        min-height: 2.55rem;
-    }
-    [data-baseweb="select"] [role="combobox"],
-    [data-baseweb="select"] [role="combobox"] div,
-    [data-baseweb="select"] [role="combobox"] span,
-    [data-baseweb="select"] input {
-        color: #203344 !important;
-        -webkit-text-fill-color: #203344 !important;
-    }
-    [data-baseweb="select"] svg { fill: #526577 !important; }
-    [data-testid="stSidebar"] [data-baseweb="select"] > div {
-        background: #f7f9fb !important;
-    }
-    [data-testid="stSidebar"] .stButton button {
-        background: #214c67;
-        color: #ffffff;
-        border: 1px solid #3b6984;
-    }
-    [data-testid="stSidebar"] .stButton button:hover {
-        background: #2b607d;
-        color: #ffffff;
-        border-color: #80b9b1;
-    }
-
-    /* Header and section hierarchy */
-    .topbar {
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
-        gap: 1rem;
-        padding: .35rem 0 1rem 0;
-        margin-bottom: 1.1rem;
-        border-bottom: 1px solid var(--line);
-    }
-    .topbar-brand {
-        display: flex;
-        align-items: center;
-        gap: .9rem;
-        background: #ffffff;
-        border: 1px solid #dbe4ea;
-        border-radius: 11px;
-        padding: 1.02rem 1.2rem;
-        min-height: 86px;
-        margin-top: .25rem;
-        box-sizing: border-box;
-        overflow: visible !important;
-        box-shadow: 0 2px 8px rgba(16,45,70,.045);
-    }
-    .brand-mark {
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        width: 42px;
-        height: 42px;
-        border-radius: 10px;
-        background: #e4eff4;
-        color: var(--navy);
-        font-weight: 800;
-        font-size: 1.05rem;
-        letter-spacing: -.04em;
-    }
-    .topbar-title {
-        color: #102d46 !important;
-        opacity: 1 !important;
-        display: block;
-        font-size: 1.22rem;
-        line-height: 1.48 !important;
-        padding: .08rem 0 .12rem;
-        margin: 0;
-        font-weight: 820;
-        letter-spacing: -.025em;
-        overflow: visible !important;
-    }
-    .topbar-subtitle {
-        color: #526777 !important;
-        opacity: 1 !important;
-        font-size: .88rem;
-        line-height: 1.45;
-        margin-top: .18rem;
-        overflow: visible !important;
-    }
-    .page-kicker {
-        color: #08766f !important;
-        opacity: 1 !important;
-        font-size: .78rem;
-        font-weight: 750;
-        letter-spacing: .13em;
-        text-transform: uppercase;
-        margin-bottom: .35rem;
-    }
-    .page-title {
-        color: #102d46 !important;
-        opacity: 1 !important;
-        font-weight: 820;
-        font-size: 2.18rem;
-        line-height: 1.18;
-        letter-spacing: -.045em;
-        margin: 0 0 .35rem 0;
-    }
-    .page-subtitle {
-        color: #4d6272 !important;
-        opacity: 1 !important;
-        font-size: 1.02rem;
-        line-height: 1.5;
-        margin: 0;
-        max-width: 1040px;
-    }
-    .page-head {
-        padding: .15rem 0 1.1rem 0;
-        margin-bottom: 1rem;
-        border-bottom: 1px solid var(--line);
-    }
-    .status-row {
-        display: flex;
-        align-items: center;
-        flex-wrap: wrap;
-        gap: .6rem;
-        margin: .2rem 0 1.25rem 0;
-        color: var(--muted);
-        font-size: .78rem;
-    }
-    .status-pill {
-        display: inline-flex;
-        align-items: center;
-        padding: .27rem .6rem;
-        border-radius: 5px;
-        font-size: .68rem;
-        font-weight: 750;
-        letter-spacing: .035em;
-    }
-    .status-good { color: #21664f; background: #e5f2ec; }
-    .status-warn { color: #91651f; background: #fbf1df; }
-    .status-high { color: #984542; background: #f8e9e8; }
-
-    /* Cards and panels */
-    .metric-card {
-        background: var(--white);
-        border: 1px solid var(--line);
-        border-top: 3px solid var(--teal);
-        border-radius: 10px;
-        padding: .95rem 1rem .9rem;
-        min-height: 116px;
-        box-shadow: 0 2px 8px rgba(16,45,70,.035);
-    }
-    .metric-label { color: #536878 !important; font-size: .88rem; font-weight: 700; }
-    .metric-value {
-        color: #102d46 !important;
-        font-size: 2.02rem;
-        font-weight: 780;
-        letter-spacing: -.045em;
-        line-height: 1.2;
-        margin-top: .3rem;
-    }
-    .metric-note { color: #657887 !important; font-size: .78rem; margin-top: .42rem; line-height: 1.42; }
-    .section-row {
-        display: flex;
-        justify-content: space-between;
-        align-items: baseline;
-        gap: 1rem;
-        margin: 1.35rem 0 .72rem 0;
-        padding-bottom: .5rem;
-        border-bottom: 1px solid var(--line);
-    }
-    .section-title { color: #102d46 !important; font-size: 1.13rem; font-weight: 800; }
-    .section-note { color: #617583 !important; font-size: .82rem; }
-    .panel {
-        background: var(--white);
-        border: 1px solid var(--line);
-        border-radius: 10px;
-        padding: 1rem 1.05rem;
-        box-shadow: 0 2px 8px rgba(16,45,70,.025);
-    }
-    .panel-title { color: #102d46 !important; font-size: 1.05rem; font-weight: 780; margin-bottom: .25rem; }
-    .panel-note { color: #4f6474 !important; font-size: .88rem; line-height: 1.5; margin-bottom: .85rem; }
-    .info-strip {
-        border-left: 3px solid var(--teal);
-        background: #edf5f5;
-        padding: .72rem .9rem;
-        border-radius: 0 7px 7px 0;
-        color: #365261;
-        font-size: .8rem;
-        line-height: 1.5;
-    }
-    .risk-result {
-        background: #ffffff;
-        border: 1px solid var(--line);
-        border-radius: 10px;
-        padding: 1.2rem 1.25rem;
-    }
-    .risk-probability { color: var(--navy); font-size: 2.45rem; font-weight: 800; letter-spacing: -.05em; }
-    .risk-label { color: var(--muted); font-size: .76rem; font-weight: 650; }
-    .small-muted { color: #536979 !important; font-size: .84rem; line-height: 1.5; }
-
-    /* Streamlit controls */
-    h1, h2, h3 { color: #102d46 !important; letter-spacing: -.025em; }
-    h1 { font-size: 2.05rem !important; }
-    h2 { font-size: 1.55rem !important; }
-    h3 { font-size: 1.2rem !important; }
-    label, [data-testid="stWidgetLabel"] p { color: #263b4b !important; font-weight: 650; font-size: .94rem; }
-    [data-testid="stMarkdownContainer"] p { color: inherit; }
-    input, textarea { color: #203344 !important; }
-    [data-testid="stNumberInput"] input { background: #ffffff !important; }
-    div[data-testid="stDataFrame"] {
-        border: 1px solid var(--line);
-        border-radius: 9px;
-        overflow: hidden;
-    }
-    div[data-testid="stVerticalBlockBorderWrapper"] {
-        background: #ffffff;
-        border-color: var(--line) !important;
-        border-radius: 10px;
-        padding: .65rem .8rem;
-        box-shadow: 0 2px 8px rgba(16,45,70,.025);
-    }
-    .stButton button, .stDownloadButton button, [data-testid="stFormSubmitButton"] button {
-        border-radius: 7px;
-        font-weight: 650;
-        min-height: 2.5rem;
-    }
-    [data-testid="stFormSubmitButton"] button,
-    button[data-testid="stBaseButton-primary"] {
-        background: var(--navy-light) !important;
-        border-color: var(--navy-light) !important;
-        color: #ffffff !important;
-    }
-    [data-testid="stFormSubmitButton"] button:hover,
-    button[data-testid="stBaseButton-primary"]:hover {
-        background: var(--navy) !important;
-        border-color: var(--navy) !important;
-        color: #ffffff !important;
-    }
-    .stProgress > div > div > div > div { background-color: var(--teal); }
-    [data-testid="stAlert"] { border-radius: 8px; }
-    [data-testid="stDataFrame"] [role="grid"] { font-size: .9rem !important; }
-    [data-testid="stDataFrame"] canvas { font-size: 14px !important; }
-    [data-testid="stVerticalBlockBorderWrapper"] { padding: .85rem 1rem; }
-    .status-row { font-size: .88rem; }
-    .status-pill { font-size: .74rem; }
+    .stApp { background: var(--bg); color: var(--ink); }
+    [data-testid="stHeader"] { background: transparent; }
+    .block-container { max-width: 1400px; padding: 2.6rem 2.4rem 3rem !important; }
     footer, #MainMenu { visibility: hidden; }
 
-    @media (max-width: 900px) {
-        .block-container { padding-left: 1rem; padding-right: 1rem; }
-        .page-title { font-size: 1.8rem; }
-        .topbar-title { font-size: 1.02rem; }
-        .metric-value { font-size: 1.55rem; }
+    /* ---------- Sidebar ---------- */
+    [data-testid="stSidebar"] { background: #ffffff; border-right: 1px solid var(--line); }
+    /* Menü: sade metin bağlantıları, seçili sayfanın solunda ince çizgi */
+    [data-testid="stSidebar"] [class*="st-key-nav_"] button {
+        width: 100%; justify-content: flex-start; padding: .45rem .7rem; margin: 0;
+        border: none; border-left: 3px solid transparent; border-radius: 0;
+        background: transparent; color: #475569; min-height: 0;
+    }
+    [data-testid="stSidebar"] [class*="st-key-nav_"] button p { font-size: .93rem; font-weight: 500; }
+    [data-testid="stSidebar"] [class*="st-key-nav_"] button:hover { color: var(--ink); background: #f8fafc; }
+    [data-testid="stSidebar"] [class*="st-key-nav_"] { margin-bottom: -.6rem; }
+    .side-label {
+        color: #94a3b8; font-size: .7rem; font-weight: 700; letter-spacing: .12em;
+        text-transform: uppercase; margin: 1.1rem 0 .45rem .2rem;
+    }
+    .brand { display: flex; align-items: center; gap: .7rem; padding: .3rem .2rem 1rem; }
+    .brand-logo {
+        width: 40px; height: 40px; border-radius: 12px; display: grid; place-items: center;
+        background: linear-gradient(135deg, #4f46e5, #0d9488); color: #fff; font-size: .85rem; font-weight: 800;
+    }
+    .brand-name { font-weight: 800; font-size: 1.05rem; color: var(--ink); line-height: 1.1; }
+    .brand-sub { font-size: .75rem; color: var(--muted); }
+    .status-box {
+        border: 1px solid var(--line); border-radius: 12px; padding: .7rem .8rem;
+        font-size: .82rem; color: #334155; background: #f8fafc;
+    }
+    .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%;
+           background: var(--low); margin-right: .45rem; box-shadow: 0 0 0 3px #d1fae5; }
+
+    /* ---------- Page header ---------- */
+    .page-kicker { color: var(--primary); font-size: .78rem; font-weight: 700;
+                   letter-spacing: .12em; text-transform: uppercase; }
+    .page-title { font-size: 2rem; font-weight: 800; letter-spacing: -.03em;
+                  color: var(--ink); margin: .2rem 0 .35rem; line-height: 1.15; }
+    .page-sub { color: var(--muted); font-size: 1rem; max-width: 900px; margin: 0 0 1.4rem; line-height: 1.55; }
+
+    /* ---------- Hero ---------- */
+    .hero {
+        border-radius: 20px; padding: 1.8rem 2rem; color: #fff; margin-bottom: 1.4rem;
+        background: radial-gradient(circle at 85% 15%, rgba(255,255,255,.18), transparent 40%),
+                    linear-gradient(120deg, #312e81 0%, #4f46e5 50%, #0d9488 100%);
+        box-shadow: 0 12px 32px rgba(79,70,229,.25);
+    }
+    .hero-top { display: flex; justify-content: space-between; gap: 1rem; flex-wrap: wrap; }
+    .hero-title { font-size: 1.55rem; font-weight: 800; letter-spacing: -.02em; }
+    .hero-text { opacity: .88; font-size: .95rem; margin-top: .3rem; max-width: 620px; line-height: 1.5; }
+    .hero-badge { background: rgba(255,255,255,.16); border: 1px solid rgba(255,255,255,.3);
+                  border-radius: 999px; padding: .35rem .85rem; font-size: .8rem; font-weight: 600;
+                  height: fit-content; white-space: nowrap; }
+    .hero-stats { display: flex; gap: 2.4rem; margin-top: 1.3rem; flex-wrap: wrap; }
+    .hero-stat-value { font-size: 2rem; font-weight: 800; letter-spacing: -.03em; line-height: 1; }
+    .hero-stat-label { font-size: .78rem; opacity: .85; margin-top: .3rem; }
+
+    /* ---------- Cards ---------- */
+    .kpi {
+        background: var(--card); border: 1px solid var(--line); border-radius: var(--radius);
+        padding: 1.05rem 1.15rem; box-shadow: var(--shadow); height: 100%; min-height: 128px;
+    }
+    .kpi-head { display: flex; align-items: center; gap: .55rem; }
+    .kpi-icon { width: 34px; height: 34px; border-radius: 10px; display: grid; place-items: center; font-size: 1rem; }
+    .kpi-label { color: var(--muted); font-size: .84rem; font-weight: 600; }
+    .kpi-value { color: var(--ink); font-size: 1.85rem; font-weight: 800; letter-spacing: -.03em; margin-top: .55rem; }
+    .kpi-note { color: #94a3b8; font-size: .76rem; margin-top: .15rem; line-height: 1.4; }
+
+    .section { display: flex; justify-content: space-between; align-items: baseline;
+               margin: 1.8rem 0 .8rem; gap: 1rem; }
+    .section-title { font-size: 1.15rem; font-weight: 750; color: var(--ink); }
+    .section-note { font-size: .82rem; color: var(--muted); }
+
+    div[data-testid="stVerticalBlockBorderWrapper"]:has(> div > div > .card-marker),
+    div[data-testid="stVerticalBlockBorderWrapper"] {
+        background: var(--card); border: 1px solid var(--line) !important;
+        border-radius: var(--radius) !important; box-shadow: var(--shadow);
+    }
+    .card-title { font-weight: 700; color: var(--ink); font-size: 1rem; }
+    .card-note { color: var(--muted); font-size: .84rem; margin: .15rem 0 .6rem; line-height: 1.5; }
+
+    .pill { display: inline-block; padding: .25rem .7rem; border-radius: 999px;
+            font-size: .75rem; font-weight: 700; letter-spacing: .02em; }
+    .pill-high { background: #ffe4e6; color: #be123c; }
+    .pill-medium { background: #fef3c7; color: #b45309; }
+    .pill-low { background: #d1fae5; color: #047857; }
+    .pill-info { background: var(--primary-soft); color: var(--primary); }
+
+    .note {
+        background: #f8fafc; border: 1px dashed #cbd5e1; border-radius: 12px;
+        padding: .75rem .95rem; color: #475569; font-size: .84rem; line-height: 1.55;
+    }
+
+    /* Pipeline steps */
+    .steps { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: .7rem; }
+    .step { background: var(--card); border: 1px solid var(--line); border-radius: 14px;
+            padding: .9rem; box-shadow: var(--shadow); position: relative; }
+    .step-no { width: 28px; height: 28px; border-radius: 8px; background: var(--primary-soft);
+               color: var(--primary); font-weight: 800; display: grid; place-items: center; font-size: .85rem; }
+    .step-title { font-weight: 700; font-size: .9rem; margin-top: .55rem; color: var(--ink); }
+    .step-text { color: var(--muted); font-size: .78rem; margin-top: .25rem; line-height: 1.45; }
+    .step.db .step-no { background: #ccfbf1; color: var(--teal); }
+
+    .table-card { background: var(--card); border: 1px solid var(--line); border-radius: 14px;
+                  padding: .95rem 1rem; box-shadow: var(--shadow); min-height: 118px; }
+    .table-name { font-family: ui-monospace, Menlo, Consolas, monospace; font-weight: 700;
+                  color: var(--primary); font-size: .9rem; }
+    .table-desc { color: var(--muted); font-size: .8rem; margin-top: .2rem; }
+    .table-rows { font-size: 1.5rem; font-weight: 800; margin-top: .5rem; color: var(--ink); }
+
+    /* Result card */
+    .verdict { border-radius: var(--radius); padding: 1.3rem 1.4rem; height: 100%;
+               border: 1px solid var(--line); background: var(--card); box-shadow: var(--shadow); }
+    .verdict-title { font-size: 1.35rem; font-weight: 800; margin: .5rem 0 .3rem; }
+    .verdict-text { color: #475569; font-size: .9rem; line-height: 1.55; }
+
+    /* Widgets */
+    label, [data-testid="stWidgetLabel"] p { font-weight: 600 !important; color: #334155 !important; }
+    [data-baseweb="select"] > div, [data-testid="stNumberInput"] input {
+        border-radius: 10px !important; background: #ffffff !important;
+    }
+    .stButton button, [data-testid="stFormSubmitButton"] button, .stDownloadButton button {
+        border-radius: 10px; font-weight: 650; min-height: 2.6rem;
+    }
+    [data-testid="stFormSubmitButton"] button, button[data-testid="stBaseButton-primary"] {
+        background: var(--primary) !important; border-color: var(--primary) !important; color: #fff !important;
+    }
+    [data-testid="stFormSubmitButton"] button:hover, button[data-testid="stBaseButton-primary"]:hover {
+        background: #4338ca !important; border-color: #4338ca !important;
+    }
+    [data-testid="stForm"] { background: var(--card); border: 1px solid var(--line) !important;
+                             border-radius: var(--radius); box-shadow: var(--shadow); padding: 1.4rem 1.5rem; }
+    div[data-testid="stDataFrame"] { border-radius: 12px; overflow: hidden; border: 1px solid var(--line); }
+
+    @media (max-width: 1100px) { .steps { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+    @media (max-width: 700px) {
+        .block-container { padding: 1.5rem 1rem 2rem !important; }
+        .steps { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+        .page-title { font-size: 1.6rem; }
+        .hero-stats { gap: 1.4rem; }
     }
     </style>
     """,
@@ -473,504 +321,393 @@ st.markdown(
 )
 
 
-# -----------------------------------------------------------------------------
-# Reusable display helpers
-# -----------------------------------------------------------------------------
+# =============================================================================
+# 4. Yardımcı görsel bileşenler
+# =============================================================================
+
+def esc(value: Any) -> str:
+    return html.escape(str(value))
+
+
+def pct(value: Any) -> str:
+    return f"{float(value) * 100:.1f}%"
+
 
 def page_header(kicker: str, title: str, subtitle: str) -> None:
     st.markdown(
-        f"""
-        <div class="page-head">
-            <div class="page-kicker">{html.escape(kicker)}</div>
-            <div class="page-title">{html.escape(title)}</div>
-            <p class="page-subtitle">{html.escape(subtitle)}</p>
-        </div>
-        """,
+        f'<div class="page-kicker">{esc(kicker)}</div>'
+        f'<div class="page-title">{esc(title)}</div>'
+        f'<p class="page-sub">{esc(subtitle)}</p>',
         unsafe_allow_html=True,
     )
 
 
-def section_heading(title: str, note: str = "") -> None:
+def section(title: str, note: str = "") -> None:
     st.markdown(
-        f"""
-        <div class="section-row">
-            <span class="section-title">{html.escape(title)}</span>
-            <span class="section-note">{html.escape(note)}</span>
-        </div>
-        """,
+        f'<div class="section"><span class="section-title">{esc(title)}</span>'
+        f'<span class="section-note">{esc(note)}</span></div>',
         unsafe_allow_html=True,
     )
 
 
-def metric_card(label: str, value: str, note: str = "", accent: str = "#16877f") -> None:
+def kpi(label: str, value: str, note: str = "", icon: str = "•", tint: str = "#eef2ff") -> None:
     st.markdown(
-        f"""
-        <div class="metric-card" style="border-top-color:{accent}">
-            <div class="metric-label">{html.escape(label)}</div>
-            <div class="metric-value">{html.escape(value)}</div>
-            <div class="metric-note">{html.escape(note) if note else "&nbsp;"}</div>
-        </div>
-        """,
+        f'<div class="kpi"><div class="kpi-head">'
+        f'<div class="kpi-icon" style="background:{tint}">{icon}</div>'
+        f'<div class="kpi-label">{esc(label)}</div></div>'
+        f'<div class="kpi-value">{esc(value)}</div>'
+        f'<div class="kpi-note">{esc(note) if note else "&nbsp;"}</div></div>',
         unsafe_allow_html=True,
     )
 
 
-def status_pill(level: str) -> str:
-    mapping = {
-        "High": ("status-high", "HIGH RISK"),
-        "Medium": ("status-warn", "MEDIUM RISK"),
-        "Low": ("status-good", "LOW RISK"),
-    }
-    css_class, label = mapping.get(level, ("status-warn", str(level).upper()))
-    return f'<span class="status-pill {css_class}">{html.escape(label)}</span>'
+def kpi_row(items: list[tuple]) -> None:
+    for col, item in zip(st.columns(len(items), gap="medium"), items):
+        with col:
+            kpi(*item)
 
 
-def confusion_matrix_frame(summary: dict[str, Any]) -> pd.DataFrame:
-    return pd.DataFrame(
-        [
-            [summary["true_negative_count"], summary["false_positive_count"]],
-            [summary["false_negative_count"], summary["true_positive_count"]],
-        ],
-        index=["Actual: No churn", "Actual: Churn"],
-        columns=["Predicted: No", "Predicted: Yes"],
+def card_header(title: str, note: str = "") -> None:
+    st.markdown(
+        f'<div class="card-title">{esc(title)}</div>'
+        + (f'<div class="card-note">{esc(note)}</div>' if note else ""),
+        unsafe_allow_html=True,
     )
 
 
-def model_comparison_chart(models_data: list[dict[str, Any]]) -> alt.Chart:
-    """Compare model metrics as grouped vertical bars with readable labels."""
-    rows: list[dict[str, Any]] = []
-    metric_fields = [
-        ("Accuracy", "accuracy"),
-        ("Precision", "precision_score"),
-        ("Recall", "recall_score"),
-        ("F1-score", "f1_score"),
-    ]
-    for model in models_data:
-        for metric_name, field in metric_fields:
-            rows.append({
-                "Model": model["algorithm_name"],
-                "Metric": metric_name,
-                "Score": round(float(model[field]) * 100, 2),
-            })
+RISK_TR = {"High": "Yüksek risk", "Medium": "Orta risk", "Low": "Düşük risk"}
 
-    frame = pd.DataFrame(rows)
-    metric_order = ["Accuracy", "Precision", "Recall", "F1-score"]
-    base = alt.Chart(frame)
-    bars = base.mark_bar(size=31, cornerRadiusTopLeft=4, cornerRadiusTopRight=4).encode(
-        x=alt.X(
-            "Metric:N",
-            sort=metric_order,
-            axis=alt.Axis(
-                title=None,
-                labelAngle=0,
-                labelFontSize=13,
-                labelFontWeight=600,
-                labelColor="#30495b",
-                labelPadding=10,
-                domain=False,
-                tickSize=0,
-            ),
-        ),
-        xOffset=alt.XOffset("Model:N", sort=MODEL_NAMES),
-        y=alt.Y(
-            "Score:Q",
-            scale=alt.Scale(domain=[0, 108]),
-            axis=alt.Axis(
-                title="Score (%)",
-                values=[0, 20, 40, 60, 80, 100],
-                labelFontSize=12,
-                titleFontSize=13,
-                labelColor="#526879",
-                titleColor="#304a5c",
-                gridColor="#e8eef2",
-            ),
-        ),
-        color=alt.Color(
-            "Model:N",
-            scale=alt.Scale(domain=MODEL_NAMES, range=["#1b4963", "#16877f"]),
-            legend=alt.Legend(
-                orient="bottom", title=None, labelFontSize=13,
-                labelColor="#344f60", symbolSize=150, padding=12,
-            ),
-        ),
-        tooltip=[
-            alt.Tooltip("Model:N", title="Model"),
-            alt.Tooltip("Metric:N", title="Metric"),
-            alt.Tooltip("Score:Q", title="Score", format=".2f"),
-        ],
-    )
-    labels = base.mark_text(
-        dy=-8, fontSize=11, fontWeight=700, color="#263d4e"
-    ).encode(
-        x=alt.X("Metric:N", sort=metric_order),
-        xOffset=alt.XOffset("Model:N", sort=MODEL_NAMES),
-        y=alt.Y("Score:Q", scale=alt.Scale(domain=[0, 108])),
-        text=alt.Text("Score:Q", format=".1f"),
-    )
+
+def risk_pill(level: str) -> str:
+    css = {"High": "pill-high", "Medium": "pill-medium", "Low": "pill-low"}.get(level, "pill-info")
+    return f'<span class="pill {css}">{esc(RISK_TR.get(level, level))}</span>'
+
+
+def risk_color(probability: float) -> str:
+    if probability >= 0.70:
+        return COLORS["high"]
+    if probability >= 0.40:
+        return COLORS["medium"]
+    return COLORS["low"]
+
+
+def note(text_value: str) -> None:
+    st.markdown(f'<div class="note">{text_value}</div>', unsafe_allow_html=True)
+
+
+def chart_base(chart: alt.Chart) -> alt.Chart:
     return (
-        alt.layer(bars, labels)
-        .properties(height=340, padding={"left": 10, "right": 16, "top": 18, "bottom": 8})
-        .configure_view(stroke=None)
-        .configure_axis(domain=False, tickSize=0)
+        chart.configure_view(stroke=None)
+        .configure_axis(labelColor="#475569", titleColor="#475569", gridColor="#eef2f7",
+                        domain=False, tickSize=0, labelFont="Inter", titleFont="Inter")
+        .configure_legend(labelColor="#334155", labelFont="Inter", title=None, orient="bottom")
     )
+
+
+def gauge_chart(probability: float) -> alt.Chart:
+    """Donut-style gauge that shows the churn probability."""
+    value = max(0.0, min(1.0, probability))
+    frame = pd.DataFrame({"part": ["value", "rest"], "amount": [value, 1 - value]})
+    ring = alt.Chart(frame).mark_arc(innerRadius=78, outerRadius=100, cornerRadius=6).encode(
+        theta=alt.Theta("amount:Q", stack=True),
+        order=alt.Order("part:N", sort="descending"),
+        color=alt.Color("part:N", scale=alt.Scale(domain=["value", "rest"],
+                        range=[risk_color(value), "#eef2f7"]), legend=None),
+    )
+    label = alt.Chart(pd.DataFrame({"t": [f"{value * 100:.1f}%"]})).mark_text(
+        fontSize=30, fontWeight=800, color=COLORS["ink"], font="Inter", dy=-6
+    ).encode(text="t:N")
+    sub = alt.Chart(pd.DataFrame({"t": ["churn olasılığı"]})).mark_text(
+        fontSize=12, color=COLORS["muted"], font="Inter", dy=20
+    ).encode(text="t:N")
+    return alt.layer(ring, label, sub).properties(height=230).configure_view(stroke=None)
+
+
+def comparison_chart(models_data: list[dict[str, Any]]) -> alt.Chart:
+    fields_ = [("Accuracy", "accuracy"), ("Precision", "precision_score"),
+               ("Recall", "recall_score"), ("F1-score", "f1_score")]
+    rows = [
+        {"Model": m["algorithm_name"], "Metrik": label, "Skor": round(float(m[key]) * 100, 1)}
+        for m in models_data for label, key in fields_
+    ]
+    frame = pd.DataFrame(rows)
+    order = [label for label, _ in fields_]
+    base = alt.Chart(frame).encode(
+        x=alt.X("Metrik:N", sort=order, title=None, axis=alt.Axis(labelAngle=0, labelFontSize=13, labelFontWeight=600)),
+        xOffset=alt.XOffset("Model:N", sort=MODEL_NAMES),
+        y=alt.Y("Skor:Q", scale=alt.Scale(domain=[0, 105]), title="Skor (%)"),
+    )
+    bars = base.mark_bar(size=34, cornerRadiusTopLeft=6, cornerRadiusTopRight=6).encode(
+        color=alt.Color("Model:N", scale=alt.Scale(domain=MODEL_NAMES, range=MODEL_COLORS)),
+        tooltip=["Model:N", "Metrik:N", alt.Tooltip("Skor:Q", format=".1f")],
+    )
+    labels = base.mark_text(dy=-9, fontSize=11, fontWeight=700, color="#334155").encode(
+        text=alt.Text("Skor:Q", format=".1f")
+    )
+    return chart_base(alt.layer(bars, labels).properties(height=330))
+
+
+def confusion_chart(summary: dict[str, Any]) -> alt.Chart:
+    """Confusion matrix as a colored grid (easier to read than a table)."""
+    cells = [
+        ("Gerçek: Kalan (No)", "Tahmin: No", summary["true_negative_count"], "Doğru negatif"),
+        ("Gerçek: Kalan (No)", "Tahmin: Yes", summary["false_positive_count"], "Yanlış alarm"),
+        ("Gerçek: Ayrılan (Yes)", "Tahmin: No", summary["false_negative_count"], "Kaçırılan"),
+        ("Gerçek: Ayrılan (Yes)", "Tahmin: Yes", summary["true_positive_count"], "Doğru pozitif"),
+    ]
+    frame = pd.DataFrame(cells, columns=["Gerçek", "Tahmin", "Sayı", "Tür"])
+    frame["Doğru"] = frame["Tür"].str.startswith("Doğru")
+    base = alt.Chart(frame).encode(
+        x=alt.X("Tahmin:N", title=None, axis=alt.Axis(orient="top", labelAngle=0, labelFontSize=12, labelFontWeight=600)),
+        y=alt.Y("Gerçek:N", title=None, sort=["Gerçek: Kalan (No)", "Gerçek: Ayrılan (Yes)"],
+                axis=alt.Axis(labelFontSize=12, labelFontWeight=600, labelLimit=200)),
+    )
+    rect = base.mark_rect(cornerRadius=10, stroke="#ffffff", strokeWidth=6).encode(
+        color=alt.Color("Doğru:N", scale=alt.Scale(domain=[True, False], range=["#c7d2fe", "#fecdd3"]), legend=None),
+        tooltip=["Gerçek:N", "Tahmin:N", "Tür:N", "Sayı:Q"],
+    )
+    count = base.mark_text(fontSize=26, fontWeight=800, color=COLORS["ink"], dy=-8).encode(text="Sayı:Q")
+    kind = base.mark_text(fontSize=11, color="#475569", dy=16).encode(text="Tür:N")
+    return chart_base(alt.layer(rect, count, kind).properties(height=260))
 
 
 def actual_vs_predicted_chart(summary: dict[str, Any]) -> alt.Chart:
-    """Show the actual and predicted class counts without a hard-to-read donut."""
     total = int(summary["prediction_count"])
-    predicted_yes = int(summary["predicted_churn_count"])
     actual_yes = int(summary["actual_churn_count"])
+    predicted_yes = int(summary["predicted_churn_count"])
     frame = pd.DataFrame([
-        {"Class": "No churn", "Source": "Historical actual", "Customers": total - actual_yes},
-        {"Class": "No churn", "Source": "Model prediction", "Customers": total - predicted_yes},
-        {"Class": "Churn", "Source": "Historical actual", "Customers": actual_yes},
-        {"Class": "Churn", "Source": "Model prediction", "Customers": predicted_yes},
+        {"Sınıf": "Kalan (No)", "Kaynak": "Gerçek etiket", "Müşteri": total - actual_yes},
+        {"Sınıf": "Kalan (No)", "Kaynak": "Model tahmini", "Müşteri": total - predicted_yes},
+        {"Sınıf": "Ayrılan (Yes)", "Kaynak": "Gerçek etiket", "Müşteri": actual_yes},
+        {"Sınıf": "Ayrılan (Yes)", "Kaynak": "Model tahmini", "Müşteri": predicted_yes},
     ])
-    base = alt.Chart(frame)
-    bars = base.mark_bar(size=23, cornerRadiusEnd=4).encode(
-        y=alt.Y(
-            "Class:N", sort=["No churn", "Churn"],
-            axis=alt.Axis(title=None, labelFontSize=14, labelFontWeight=700, labelColor="#263d4e", labelPadding=12),
-        ),
-        yOffset=alt.YOffset("Source:N", sort=["Historical actual", "Model prediction"]),
-        x=alt.X(
-            "Customers:Q",
-            scale=alt.Scale(domain=[0, total * 1.17]),
-            axis=alt.Axis(title="Customers", labelFontSize=12, titleFontSize=13, gridColor="#e8eef2", labelColor="#526879"),
-        ),
-        color=alt.Color(
-            "Source:N",
-            scale=alt.Scale(domain=["Historical actual", "Model prediction"], range=["#1b4963", "#d09a42"]),
-            legend=alt.Legend(orient="bottom", title=None, labelFontSize=12, labelColor="#344f60", symbolSize=140),
-        ),
-        tooltip=["Class:N", "Source:N", alt.Tooltip("Customers:Q", format=",")],
+    base = alt.Chart(frame).encode(
+        y=alt.Y("Sınıf:N", title=None, sort=["Kalan (No)", "Ayrılan (Yes)"],
+                axis=alt.Axis(labelFontSize=13, labelFontWeight=600)),
+        yOffset=alt.YOffset("Kaynak:N", sort=["Gerçek etiket", "Model tahmini"]),
+        x=alt.X("Müşteri:Q", title="Müşteri sayısı", scale=alt.Scale(domain=[0, total * 1.15])),
     )
-    labels = base.mark_text(align="left", baseline="middle", dx=7, fontSize=12, fontWeight=700, color="#263d4e").encode(
-        y=alt.Y("Class:N", sort=["No churn", "Churn"]),
-        yOffset=alt.YOffset("Source:N", sort=["Historical actual", "Model prediction"]),
-        x=alt.X("Customers:Q", scale=alt.Scale(domain=[0, total * 1.17])),
-        text=alt.Text("Customers:Q", format=","),
+    bars = base.mark_bar(size=22, cornerRadiusEnd=6).encode(
+        color=alt.Color("Kaynak:N", scale=alt.Scale(domain=["Gerçek etiket", "Model tahmini"],
+                        range=["#94a3b8", COLORS["primary"]])),
+        tooltip=["Sınıf:N", "Kaynak:N", alt.Tooltip("Müşteri:Q", format=",")],
     )
-    return (
-        alt.layer(bars, labels)
-        .properties(height=230, padding={"left": 8, "right": 22, "top": 12, "bottom": 6})
-        .configure_view(stroke=None)
-        .configure_axis(domain=False, tickSize=0)
+    labels = base.mark_text(align="left", dx=6, fontSize=12, fontWeight=700, color="#334155").encode(
+        text=alt.Text("Müşteri:Q", format=",")
     )
+    return chart_base(alt.layer(bars, labels).properties(height=240))
 
 
-def format_probability(value: Any) -> float:
-    return round(float(value) * 100, 2)
+def probability_column(label: str = "Churn olasılığı") -> Any:
+    return st.column_config.ProgressColumn(label, min_value=0, max_value=100, format="%.1f%%")
 
 
-def render_footer() -> None:
-    st.markdown(
-        """
-        <div style="border-top:1px solid #e1e7ec;margin-top:2rem;padding-top:.85rem;display:flex;justify-content:space-between;gap:.8rem;flex-wrap:wrap">
-            <span class="small-muted">Telecom Customer Churn Prediction System</span>
-            <span class="small-muted">PostgreSQL · Flask REST API · Scikit-learn · Streamlit · Docker</span>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
-
-
-# -----------------------------------------------------------------------------
-# Load real backend status and evaluation runs
-# -----------------------------------------------------------------------------
+# =============================================================================
+# 5. API'den sistem durumunu ve model sonuçlarını yükle
+# =============================================================================
 
 try:
     health = get_health()
     models_data = get_models()
-    if not models_data:
-        st.error("No model evaluation records are available in PostgreSQL.")
-        st.stop()
 except APIError as exc:
-    st.error("The dashboard cannot connect to the Flask API.")
+    st.error("Arayüz Flask API'ye bağlanamıyor.")
     st.code(str(exc))
-    st.info("Start the Docker Compose application, then refresh this page.")
+    st.info("Docker Compose uygulamasını başlatın, ardından sayfayı yenileyin.")
+    st.stop()
+
+if not models_data:
+    st.warning("PostgreSQL'de henüz model sonucu yok. Önce `python train_models.py` çalıştırın.")
     st.stop()
 
 
-# -----------------------------------------------------------------------------
-# Sidebar navigation and model selection
-# -----------------------------------------------------------------------------
+# =============================================================================
+# 6. Kenar çubuğu
+# =============================================================================
 
 with st.sidebar:
     st.markdown(
-        """
-        <div style="padding:.55rem 0 1rem 0">
-            <div style="font-size:1.5rem;font-weight:820;letter-spacing:.055em;color:#ffffff">TELCO<span style="color:#69b9ad">.</span></div>
-            <div style="font-size:.68rem;letter-spacing:.14em;color:#b9cbd7;margin-top:.1rem">CUSTOMER INTELLIGENCE</div>
-        </div>
-        """,
+        '<div class="brand"><div class="brand-logo">TC</div><div>'
+        '<div class="brand-name">ChurnScope</div>'
+        '<div class="brand-sub">Telekom müşteri kaybı tahmini</div></div></div>',
         unsafe_allow_html=True,
     )
-    st.markdown("<div style='color:#8fa8b9;font-size:.67rem;font-weight:750;letter-spacing:.14em;margin:.3rem 0 .55rem'>WORKSPACE</div>", unsafe_allow_html=True)
-    selected_page = st.radio(
-        "Navigation",
-        PAGE_NAMES,
-        label_visibility="collapsed",
-        key="main_navigation",
-    )
+    st.markdown('<div class="side-label">Menü</div>', unsafe_allow_html=True)
+    def go_to(key: str) -> None:
+        st.session_state.page = key
 
-    st.divider()
-    st.markdown("<div style='color:#8fa8b9;font-size:.67rem;font-weight:750;letter-spacing:.14em;margin:.2rem 0 .55rem'>MODEL CONFIGURATION</div>", unsafe_allow_html=True)
-    selected_model = st.selectbox(
-        "Evaluation model",
-        MODEL_NAMES,
-        label_visibility="collapsed",
-        key="selected_model",
-    )
-
-    st.divider()
-    st.markdown("<div style='color:#8fa8b9;font-size:.67rem;font-weight:750;letter-spacing:.14em;margin:.2rem 0 .55rem'>SYSTEM STATUS</div>", unsafe_allow_html=True)
+    for key, label in PAGES.items():
+        st.button(label, key=f"nav_{key}", type="tertiary", on_click=go_to, args=(key,))
+    page_key = st.session_state.page
     st.markdown(
-        "<div style='color:#dce9ef;font-size:.82rem;margin:.2rem 0'>● API connected</div>"
-        f"<div style='color:#c2d1dc;font-size:.78rem'>Database: {html.escape(str(health.get('database', 'PostgreSQL')))}</div>",
+        f'<style>[data-testid="stSidebar"] .st-key-nav_{page_key} button {{'
+        'border-left-color: var(--primary); color: var(--primary); background: var(--primary-soft); }'
+        f'[data-testid="stSidebar"] .st-key-nav_{page_key} button p {{ font-weight: 700; }}</style>',
         unsafe_allow_html=True,
     )
-    if st.button("Refresh dashboard", use_container_width=True):
+
+    st.markdown('<div class="side-label">Model</div>', unsafe_allow_html=True)
+    selected_model = st.selectbox("Model", MODEL_NAMES, label_visibility="collapsed", key="model")
+
+    st.markdown('<div class="side-label">Sistem durumu</div>', unsafe_allow_html=True)
+    st.markdown(
+        f'<div class="status-box"><span class="dot"></span>API ve veritabanı bağlı<br>'
+        f'<span style="color:#64748b">PostgreSQL: <b>{esc(health.get("database", "-"))}</b></span></div>',
+        unsafe_allow_html=True,
+    )
+    st.write("")
+    if st.button("Verileri yenile", width="stretch"):
         st.cache_data.clear()
         st.rerun()
 
-    st.markdown(
-        """
-        <div style="margin-top:1.35rem;padding-top:.9rem;border-top:1px solid #345168">
-            <div style="color:#8fa8b9;font-size:.65rem;letter-spacing:.1em">PROJECT</div>
-            <div style="color:#d9e4eb;font-size:.75rem;line-height:1.45;margin-top:.3rem">Telecom Customer Churn<br>Prediction System</div>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
-
-
-# Clear a prior result if the selected model changes.
-if st.session_state.last_prediction_model not in (None, selected_model):
+# Model değişirse eski tahmin sonucunu gizle.
+last = st.session_state.last_prediction
+if last and last.get("model_name") != selected_model:
     st.session_state.last_prediction = None
-st.session_state.last_prediction_model = selected_model
 
 
-# -----------------------------------------------------------------------------
-# Main top bar shared by all pages
-# -----------------------------------------------------------------------------
+# =============================================================================
+# SAYFA 1 — Genel bakış
+# =============================================================================
 
-brand_left, brand_right = st.columns([4, 1.35], vertical_alignment="center")
-with brand_left:
-    st.markdown(
-        """
-        <div class="topbar-brand">
-            <div class="brand-mark">TC</div>
-            <div>
-                <div class="topbar-title">Telecom Customer Churn Prediction System</div>
-                <div class="topbar-subtitle">Customer retention analytics and machine-learning assessment</div>
-            </div>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
-with brand_right:
-    st.markdown(
-        '<div style="text-align:right;padding:.8rem .2rem"><span class="status-pill status-good">● DATABASE CONNECTED</span></div>',
-        unsafe_allow_html=True,
-    )
-
-
-# -----------------------------------------------------------------------------
-# PAGE 1 — OVERVIEW
-# -----------------------------------------------------------------------------
-
-if selected_page == "Overview":
+if page_key == "overview":
     try:
         summary = get_summary(selected_model)
     except APIError as exc:
-        st.error(f"Could not load the selected model summary: {exc}")
+        st.error(f"Model özeti yüklenemedi: {exc}")
         st.stop()
 
-    page_header(
-        "DASHBOARD / OVERVIEW",
-        "Customer churn overview",
-        "A clear summary of the selected model, its test-set results and the customers it classifies as likely to leave.",
-    )
     st.markdown(
-        f'<div class="status-row"><span class="status-pill status-good">EVALUATION READY</span>'
-        f'<span>Selected model: <b>{html.escape(selected_model)}</b></span>'
-        f'<span>Model run: <b>#{int(summary["model_run_id"])}</b></span>'
-        f'<span>Test set: <b>{int(summary["testing_rows"]):,} records</b></span></div>',
+        f"""
+        <div class="hero">
+          <div class="hero-top">
+            <div>
+              <div class="hero-title">Müşteri kaybı (churn) panosu</div>
+              <div class="hero-text">Veriler PostgreSQL'den SQL ile çekilir, model tarafından tahmin edilir
+              ve sonuçlar tekrar veritabanına kaydedilir. Aşağıdaki değerler seçili modelin test seti sonuçlarıdır.</div>
+            </div>
+            <div class="hero-badge">🤖 {esc(selected_model)} · çalıştırma #{int(summary["model_run_id"])}</div>
+          </div>
+          <div class="hero-stats">
+            <div><div class="hero-stat-value">{pct(summary["accuracy"])}</div><div class="hero-stat-label">Accuracy</div></div>
+            <div><div class="hero-stat-value">{pct(summary["recall_score"])}</div><div class="hero-stat-label">Recall</div></div>
+            <div><div class="hero-stat-value">{pct(summary["f1_score"])}</div><div class="hero-stat-label">F1-score</div></div>
+            <div><div class="hero-stat-value">{int(summary["testing_rows"]):,}</div><div class="hero-stat-label">Test müşterisi</div></div>
+          </div>
+        </div>
+        """,
         unsafe_allow_html=True,
     )
 
-    section_heading("Evaluation snapshot", "Historical held-out test set")
-    kpi_cols = st.columns(4, gap="medium")
-    kpi_values = [
-        ("Test customers", f'{int(summary["prediction_count"]):,}', "Customers in the test set", "#1b4963"),
-        ("Predicted churn", f'{int(summary["predicted_churn_count"]):,}', "Classified by the selected model as Yes", "#c28a35"),
-        ("Actual churn", f'{int(summary["actual_churn_count"]):,}', "Historical test labels marked Yes", "#16877f"),
-        ("Accuracy", f'{float(summary["accuracy"]) * 100:.2f}%', "Correct classifications across the test set", "#1b4963"),
-    ]
-    for col, item in zip(kpi_cols, kpi_values):
-        with col:
-            metric_card(*item)
+    test_share = round(100 * int(summary["testing_rows"]) / (int(summary["training_rows"]) + int(summary["testing_rows"])))
+    kpi_row([
+        ("Toplam test müşterisi", f'{int(summary["prediction_count"]):,}', f"Modelin hiç görmediği %{test_share}'lik veri", "👥", "#eef2ff"),
+        ("Gerçekte ayrılan", f'{int(summary["actual_churn_count"]):,}', "Test setindeki gerçek Churn = Yes", "🚪", "#fee2e2"),
+        ("Model 'ayrılacak' dedi", f'{int(summary["predicted_churn_count"]):,}', "Modelin Yes tahmini", "🔮", "#fef3c7"),
+        ("Precision", pct(summary["precision_score"]), "Alarmların ne kadarı doğru", "🎯", "#d1fae5"),
+    ])
 
-    section_heading("Model quality", "Positive class: Churn = Yes")
-    quality_cols = st.columns(4, gap="medium")
-    quality_values = [
-        ("Precision", f'{float(summary["precision_score"]) * 100:.2f}%', "How many churn alerts were correct", "#16877f"),
-        ("Recall", f'{float(summary["recall_score"]) * 100:.2f}%', "How many actual churn cases were detected", "#1b4963"),
-        ("F1-score", f'{float(summary["f1_score"]) * 100:.2f}%', "Balance between precision and recall", "#c28a35"),
-        ("Training records", f'{int(summary["training_rows"]):,}', "Records used to fit this model", "#1b4963"),
-    ]
-    for col, item in zip(quality_cols, quality_values):
-        with col:
-            metric_card(*item)
-
-    left, right = st.columns([1.08, 1], gap="large")
+    left, right = st.columns([1.1, 1], gap="large")
     with left:
-        section_heading("Actual vs predicted customers", "Class counts on the same test set")
+        section("Gerçek ve tahmin edilen sınıflar", "Aynı test seti")
         with st.container(border=True):
-            st.markdown('<div class="panel-note">Compare the historical churn labels with the classes predicted by the selected model.</div>', unsafe_allow_html=True)
-            st.altair_chart(actual_vs_predicted_chart(summary), use_container_width=True, theme=None)
+            st.altair_chart(actual_vs_predicted_chart(summary), width="stretch", theme=None)
     with right:
-        section_heading("Confusion matrix", "Actual labels compared with predictions")
+        section("Karışıklık matrisi", "Satır: gerçek · Sütun: tahmin")
         with st.container(border=True):
-            st.markdown('<div class="panel-note">Rows show the actual class. Columns show the model prediction.</div>', unsafe_allow_html=True)
-            matrix = confusion_matrix_frame(summary)
-            st.dataframe(matrix, use_container_width=True)
-            st.markdown(
-                '<div class="small-muted">False positive: an alert for a customer who did not churn. False negative: a customer who churned but was missed.</div>',
-                unsafe_allow_html=True,
-            )
+            st.altair_chart(confusion_chart(summary), width="stretch", theme=None)
 
-    section_heading("Compare the trained models", "Same training and test split")
+    section("İki modelin karşılaştırması", f"Aynı %{100 - test_share} / %{test_share} stratified ayrım")
     with st.container(border=True):
-        st.markdown('<div class="panel-note">Each grouped pair compares Accuracy, Precision, Recall and F1-score for the two models.</div>', unsafe_allow_html=True)
-        st.altair_chart(model_comparison_chart(models_data), use_container_width=True, theme=None)
-    st.markdown(
-        '<div class="info-strip" style="margin-top:1rem">These metrics describe performance on the historical held-out test set. They are evaluation results, not live churn rates or proof that a retention action will prevent a customer from leaving.</div>',
-        unsafe_allow_html=True,
-    )
+        st.altair_chart(comparison_chart(models_data), width="stretch", theme=None)
 
-    section_heading("Highest churn scores", "Top 5 customers in the historical test set · probability ≥ 70%")
+    section("En yüksek churn olasılığı olan 5 müşteri", "Test seti · olasılık ≥ %70")
     try:
-        top_customers = get_high_risk(selected_model, 0.70, 5)
+        top = get_high_risk(selected_model, 0.70, 5)
     except APIError as exc:
-        st.warning(f"The high-risk preview could not be loaded: {exc}")
-        top_customers = []
-
-    if top_customers:
-        top_frame = pd.DataFrame(top_customers)
-        top_frame["Churn probability (%)"] = (pd.to_numeric(top_frame["churn_probability"]) * 100).round(2)
-        top_frame = top_frame.rename(
-            columns={
-                "customer_id": "Customer ID",
-                "contract_type": "Contract",
-                "tenure_months": "Tenure (months)",
-                "monthly_charges": "Monthly charges (USD)",
-                "actual_churn": "Historical label",
-            }
-        )
-        top_columns = [
-            "Customer ID", "Contract", "Tenure (months)",
-            "Monthly charges (USD)", "Churn probability (%)", "Historical label",
-        ]
+        st.warning(f"Liste yüklenemedi: {exc}")
+        top = []
+    if top:
+        frame = pd.DataFrame(top)
+        frame["prob"] = (pd.to_numeric(frame["churn_probability"]) * 100).round(1)
         st.dataframe(
-            top_frame[top_columns],
-            use_container_width=True,
+            frame[["customer_id", "contract_type", "tenure_months", "monthly_charges", "prob", "actual_churn"]],
+            width="stretch",
             hide_index=True,
             column_config={
-                "Churn probability (%)": st.column_config.ProgressColumn(
-                    "Churn probability (%)", min_value=0, max_value=100, format="%.2f%%"
-                ),
-                "Monthly charges (USD)": st.column_config.NumberColumn(format="$%.2f"),
+                "customer_id": "Müşteri ID",
+                "contract_type": "Sözleşme",
+                "tenure_months": "Süre (ay)",
+                "monthly_charges": st.column_config.NumberColumn("Aylık ücret", format="$%.2f"),
+                "prob": probability_column(),
+                "actual_churn": "Gerçek etiket",
             },
         )
     else:
-        st.info("No customers in the test set meet the 70% probability threshold for this model.")
-    st.markdown(
-        '<div class="small-muted">This preview uses the historical test predictions so the actual churn label can be compared with the model output. It is not a live customer list.</div>',
-        unsafe_allow_html=True,
-    )
+        st.info("Bu model için olasılığı %70 ve üzeri olan test müşterisi yok.")
 
 
-# -----------------------------------------------------------------------------
-# PAGE 2 — NEW CUSTOMER ASSESSMENT
-# -----------------------------------------------------------------------------
+# =============================================================================
+# SAYFA 2 — Yeni müşteri tahmini
+# =============================================================================
 
-elif selected_page == "New customer assessment":
+elif page_key == "predict":
     page_header(
-        "CUSTOMER ASSESSMENT / NEW RECORD",
-        "Assess a customer",
-        "Enter the customer's profile, contract and services. The selected trained model estimates churn probability and saves the result in PostgreSQL.",
-    )
-    st.markdown(
-        f'<div class="status-row"><span class="status-pill status-good">MODEL READY</span><span>Model used for this assessment: <b>{html.escape(selected_model)}</b></span><span>No record is saved until you submit the form.</span></div>',
-        unsafe_allow_html=True,
+        "Tahmin",
+        "Yeni müşteri için churn tahmini",
+        "Müşteri bilgilerini girin. Seçili model ayrılma olasılığını hesaplar ve sonuç "
+        "PostgreSQL'deki live_customer_predictions tablosuna kaydedilir.",
     )
 
-    with st.form("customer_prediction_form", clear_on_submit=False):
-        section_heading("1. Customer profile", "Basic information")
-        p1, p2, p3 = st.columns(3)
-        with p1:
-            gender = st.selectbox("Gender", ["Female", "Male"])
-        with p2:
-            senior_citizen = st.selectbox("Senior citizen", [0, 1], format_func=lambda value: "Yes" if value else "No")
-        with p3:
-            tenure_months = st.number_input("Tenure (months)", min_value=0, max_value=72, value=12, step=1, help="How long the customer has been subscribed. The dataset uses months from 0 to 72.")
-        p4, p5 = st.columns(2)
-        with p4:
-            partner = st.selectbox("Has partner", ["Yes", "No"])
-        with p5:
-            dependents = st.selectbox("Has dependents", ["Yes", "No"])
+    with st.form("prediction_form", clear_on_submit=False):
+        st.markdown("#### 👤 Müşteri profili")
+        c1, c2, c3, c4, c5 = st.columns(5)
+        gender = c1.selectbox("Cinsiyet", ["Female", "Male"])
+        senior_citizen = c2.selectbox("65 yaş üstü", [0, 1], format_func=lambda v: "Evet" if v else "Hayır")
+        partner = c3.selectbox("Partneri var", ["Yes", "No"])
+        dependents = c4.selectbox("Bakmakla yükümlü", ["Yes", "No"])
+        tenure_months = c5.number_input("Abonelik süresi (ay)", 0, 72, 12, 1)
 
-        section_heading("2. Subscription and billing", "Contract and payment details")
-        s1, s2, s3 = st.columns(3)
-        with s1:
-            contract_type = st.selectbox("Contract type", ["Month-to-month", "One year", "Two year"])
-        with s2:
-            paperless_billing = st.selectbox("Paperless billing", ["Yes", "No"])
-        with s3:
-            payment_method = st.selectbox(
-                "Payment method",
-                ["Electronic check", "Mailed check", "Bank transfer (automatic)", "Credit card (automatic)"],
-            )
-        b1, b2 = st.columns(2)
-        with b1:
-            monthly_charges = st.number_input("Monthly charges (USD)", min_value=0.0, max_value=150.0, value=70.0, step=0.5, format="%.2f")
-        with b2:
-            total_charges = st.number_input("Total charges to date (USD)", min_value=0.0, max_value=10000.0, value=840.0, step=5.0, format="%.2f", help="Accumulated customer charges. This is different from the monthly bill.")
-
-        section_heading("3. Telecom services", "Choose the services included in the subscription")
-        v1, v2, v3 = st.columns(3)
-        with v1:
-            phone_service = st.selectbox("Phone service", ["Yes", "No"])
-        with v2:
-            multiple_lines = st.selectbox(
-                "Multiple lines",
-                ["Yes", "No"] if phone_service == "Yes" else ["No phone service"],
-            )
-        with v3:
-            internet_service = st.selectbox("Internet service", ["DSL", "Fiber optic", "No"])
-
-        internet_options = ["No internet service"] if internet_service == "No" else ["Yes", "No"]
-        i1, i2, i3 = st.columns(3)
-        with i1:
-            online_security = st.selectbox("Online security", internet_options)
-            online_backup = st.selectbox("Online backup", internet_options)
-        with i2:
-            device_protection = st.selectbox("Device protection", internet_options)
-            tech_support = st.selectbox("Tech support", internet_options)
-        with i3:
-            streaming_tv = st.selectbox("Streaming TV", internet_options)
-            streaming_movies = st.selectbox("Streaming movies", internet_options)
-
-        st.markdown(
-            '<div class="small-muted" style="margin:.4rem 0 .8rem">Check the customer details before submitting. The prediction will be written to the prediction register.</div>',
-            unsafe_allow_html=True,
+        st.markdown("#### 📄 Sözleşme ve ödeme")
+        c1, c2, c3, c4, c5 = st.columns(5)
+        contract_type = c1.selectbox("Sözleşme", ["Month-to-month", "One year", "Two year"])
+        paperless_billing = c2.selectbox("Kağıtsız fatura", ["Yes", "No"])
+        payment_method = c3.selectbox(
+            "Ödeme yöntemi",
+            ["Electronic check", "Mailed check", "Bank transfer (automatic)", "Credit card (automatic)"],
         )
-        submitted = st.form_submit_button("Run churn assessment", type="primary", use_container_width=True)
+        monthly_charges = c4.number_input("Aylık ücret ($)", 0.0, 150.0, 70.0, 0.5, format="%.2f")
+        total_charges = c5.number_input("Toplam ücret ($)", 0.0, 10000.0, 840.0, 5.0, format="%.2f")
+
+        st.markdown("#### 📶 Hizmetler")
+        c1, c2, c3 = st.columns(3)
+        phone_service = c1.selectbox("Telefon hizmeti", ["Yes", "No"])
+        multiple_lines = c2.selectbox("Çoklu hat", ["Yes", "No", "No phone service"])
+        internet_service = c3.selectbox("İnternet", ["DSL", "Fiber optic", "No"])
+        opts = ["Yes", "No", "No internet service"]
+        c1, c2, c3, c4, c5, c6 = st.columns(6)
+        online_security = c1.selectbox("Online güvenlik", opts)
+        online_backup = c2.selectbox("Online yedek", opts)
+        device_protection = c3.selectbox("Cihaz koruma", opts)
+        tech_support = c4.selectbox("Teknik destek", opts)
+        streaming_tv = c5.selectbox("TV yayını", opts)
+        streaming_movies = c6.selectbox("Film yayını", opts)
+
+        submitted = st.form_submit_button("Tahmin et ve veritabanına kaydet", type="primary", width="stretch")
 
     if submitted:
-        st.session_state.last_prediction = None
+        # Tutarsız seçimleri düzelt (ör. internet yoksa ek hizmet de olamaz).
+        if phone_service == "No":
+            multiple_lines = "No phone service"
+        elif multiple_lines == "No phone service":
+            multiple_lines = "No"
+        extras = [online_security, online_backup, device_protection, tech_support, streaming_tv, streaming_movies]
+        if internet_service == "No":
+            extras = ["No internet service"] * 6
+        else:
+            extras = ["No" if v == "No internet service" else v for v in extras]
+        (online_security, online_backup, device_protection,
+         tech_support, streaming_tv, streaming_movies) = extras
+
         payload = {
             "model_name": selected_model,
             "gender": gender,
@@ -994,295 +731,354 @@ elif selected_page == "New customer assessment":
             "streaming_movies": streaming_movies,
         }
         try:
-            with st.spinner("Sending the customer profile to the prediction API..."):
-                prediction_result = api_post("predict", payload)
-            st.session_state.last_prediction = prediction_result
-            st.session_state.last_prediction_model = selected_model
+            with st.spinner("Model tahmin yapıyor..."):
+                st.session_state.last_prediction = api_post("predict", payload)
             st.cache_data.clear()
-            st.success("Prediction completed and saved to PostgreSQL.")
         except APIError as exc:
-            st.error(f"Prediction could not be completed: {exc}")
+            st.session_state.last_prediction = None
+            st.error(f"Tahmin yapılamadı: {exc}")
 
     result = st.session_state.get("last_prediction")
-    if result and result.get("model_name") == selected_model:
-        section_heading("Assessment result", f'Prediction ID #{result["prediction_id"]}')
+    if result:
         probability = float(result["churn_probability"])
-        risk_level = str(result["risk_level"])
-        result_cols = st.columns([1.1, 1, 1], gap="medium")
-        with result_cols[0]:
+        level = str(result["risk_level"])
+        will_leave = result["predicted_churn"] == "Yes"
+        section("Sonuç", f'Kayıt #{int(result["prediction_id"])} PostgreSQL\'e kaydedildi')
+        g, v = st.columns([1, 1.6], gap="large")
+        with g:
+            with st.container(border=True):
+                st.altair_chart(gauge_chart(probability), width="stretch", theme=None)
+        with v:
+            title = "Bu müşteri ayrılabilir" if will_leave else "Bu müşteri büyük olasılıkla kalır"
+            advice = (
+                "Model bu profili ayrılma riski taşıyan müşterilere benzetiyor. "
+                "Sözleşme süresi, ödeme yöntemi ve ek hizmetler gözden geçirilebilir."
+                if will_leave else
+                "Model bu profili hizmette kalan müşterilere benzetiyor."
+            )
             st.markdown(
-                f'<div class="risk-result"><div class="risk-label">Estimated churn probability</div><div class="risk-probability">{probability * 100:.2f}%</div></div>',
+                f'<div class="verdict">{risk_pill(level)}'
+                f'<div class="verdict-title" style="color:{risk_color(probability)}">{title}</div>'
+                f'<div class="verdict-text">{advice}</div>'
+                f'<div class="verdict-text" style="margin-top:.9rem;color:#64748b;font-size:.82rem">'
+                f'Model: <b>{esc(result["model_name"])}</b> · Model çalıştırma: <b>#{int(result["model_run_id"])}</b> · '
+                f'Risk eşikleri: Yüksek ≥ %70, Orta ≥ %40, Düşük &lt; %40</div></div>',
                 unsafe_allow_html=True,
             )
-            st.progress(min(max(probability, 0.0), 1.0))
-        with result_cols[1]:
-            metric_card("Model prediction", str(result["predicted_churn"]), "Yes means the model predicts churn", "#c28a35" if result["predicted_churn"] == "Yes" else "#16877f")
-        with result_cols[2]:
-            st.markdown(
-                f'<div class="metric-card" style="border-top-color:#c28a35"><div class="metric-label">Risk level</div><div style="margin-top:.65rem">{status_pill(risk_level)}</div><div class="metric-note">High ≥ 70% · Medium ≥ 40% · Low &lt; 40%</div></div>',
-                unsafe_allow_html=True,
-            )
-        st.markdown(
-            f'<div class="small-muted" style="margin-top:.55rem">Model: <b>{html.escape(str(result["model_name"]))}</b> · Model run: <b>{int(result["model_run_id"])}</b> · Saved prediction ID: <b>{int(result["prediction_id"])}</b></div>',
-            unsafe_allow_html=True,
-        )
-        st.markdown(
-            '<div class="info-strip" style="margin-top:.75rem">This result is a model estimate based on the supplied customer profile and historical training data. It is not a guarantee of future customer behaviour.</div>',
-            unsafe_allow_html=True,
-        )
+        st.write("")
+        note("Bu sonuç geçmiş veriye dayanan bir model tahminidir; müşterinin gelecekteki davranışını garanti etmez.")
 
 
-# -----------------------------------------------------------------------------
-# PAGE 3 — AT-RISK CUSTOMERS (historical test-set records)
-# -----------------------------------------------------------------------------
+# =============================================================================
+# SAYFA 3 — Riskli müşteriler
+# =============================================================================
 
-elif selected_page == "At-risk customers":
+elif page_key == "risk":
     page_header(
-        "CUSTOMER PORTFOLIO / RISK REVIEW",
-        "At-risk customers",
-        "Filter historical test customers by churn probability. The table is sorted from highest to lowest probability.",
+        "Risk analizi",
+        "Riskli müşteriler",
+        "Test setindeki müşterileri churn olasılığına göre filtreleyin. Liste en yüksek olasılıktan başlar.",
     )
-    controls = st.columns([1.15, 1, 2.2], vertical_alignment="bottom")
-    with controls[0]:
-        minimum_risk = st.slider("Minimum churn probability", 0, 100, 70, 5, key="risk_probability_filter")
-    with controls[1]:
-        row_limit = st.selectbox("Rows to display", [10, 20, 50, 100], index=3, key="risk_rows_limit")
-    with controls[2]:
-        st.markdown(
-            '<div class="info-strip">Historical hold-out predictions only. These are not live subscribers, and the historical label is shown for evaluation—not as an input to the prediction.</div>',
-            unsafe_allow_html=True,
-        )
+    c1, c2 = st.columns([2, 1], vertical_alignment="bottom")
+    minimum = c1.slider("En düşük churn olasılığı (%)", 0, 100, 70, 5)
+    limit = c2.selectbox("Gösterilecek satır", [10, 20, 50, 100], index=3)
+    threshold = minimum / 100
 
-    threshold = minimum_risk / 100
     try:
-        risk_stats = get_high_risk_stats(selected_model, threshold)
-        customers = get_high_risk(selected_model, threshold, row_limit)
+        stats = get_high_risk_stats(selected_model, threshold)
+        rows = get_high_risk(selected_model, threshold, limit)
     except APIError as exc:
-        st.error(f"Could not retrieve at-risk customer data: {exc}")
+        st.error(f"Veriler alınamadı: {exc}")
         st.stop()
 
-    customer_df = pd.DataFrame(customers)
-    matching_count = int(risk_stats.get("matching_count", 0))
-    displayed_count = len(customer_df)
-    high_risk_count = int(risk_stats.get("high_risk_count", 0))
-    total_test_predictions = int(risk_stats.get("test_prediction_count", 0))
+    matching = int(stats.get("matching_count", 0))
+    total = int(stats.get("test_prediction_count", 0))
+    kpi_row([
+        ("Filtreye uyan", f"{matching:,}", f"Olasılık ≥ %{minimum}", "🔎", "#eef2ff"),
+        ("Yüksek riskli", f'{int(stats.get("high_risk_count", 0)):,}', "Olasılık ≥ %70", "🔥", "#ffe4e6"),
+        ("Test setindeki payı", f"{(matching / total * 100) if total else 0:.1f}%", f"{total:,} müşteri içinde", "📈", "#d1fae5"),
+    ])
+    st.write("")
 
-    count_cols = st.columns(4, gap="medium")
-    count_cards = [
-        ("Matching customers", f"{matching_count:,}", f"Churn probability ≥ {minimum_risk}%", "#1b4963"),
-        ("Rows displayed", f"{displayed_count:,}", f"Top {row_limit} rows, highest probability first", "#16877f"),
-        ("High risk in test set", f"{high_risk_count:,}", "Fixed definition: probability ≥ 70%", "#b64f4c"),
-        ("Test-set predictions", f"{total_test_predictions:,}", f"Selected model: {selected_model}", "#c28a35"),
-    ]
-    for col, item in zip(count_cols, count_cards):
-        with col:
-            metric_card(*item)
-
-    if matching_count > displayed_count:
-        st.caption(f"Showing the top {displayed_count:,} of {matching_count:,} matching customers. Increase ‘Rows to display’ to see more records.")
-    elif matching_count > 0:
-        st.caption(f"All {matching_count:,} matching customers are displayed.")
-
-    if customer_df.empty:
-        st.info(f"No test-set customers have a churn probability of {minimum_risk}% or higher for {selected_model}.")
+    frame = pd.DataFrame(rows)
+    if frame.empty:
+        st.info(f"{selected_model} için olasılığı %{minimum} ve üzeri olan müşteri yok.")
     else:
-        customer_df["risk_percent"] = (pd.to_numeric(customer_df["churn_probability"]) * 100).round(2)
-        display = customer_df.rename(
-            columns={
-                "customer_id": "Customer ID",
-                "gender": "Gender",
-                "tenure_months": "Tenure (months)",
-                "contract_type": "Contract",
-                "monthly_charges": "Monthly charges (USD)",
-                "predicted_churn": "Model prediction",
-                "risk_percent": "Churn probability (%)",
-                "actual_churn": "Historical label",
-            }
-        )
-        columns = [
-            "Customer ID", "Gender", "Tenure (months)", "Contract",
-            "Monthly charges (USD)", "Churn probability (%)", "Model prediction", "Historical label",
-        ]
+        frame["prob"] = (pd.to_numeric(frame["churn_probability"]) * 100).round(1)
+        shown = frame[["customer_id", "gender", "tenure_months", "contract_type",
+                       "monthly_charges", "prob", "predicted_churn", "actual_churn"]]
         st.dataframe(
-            display[columns],
-            use_container_width=True,
+            shown,
+            width="stretch",
             hide_index=True,
+            height=min(38 * len(shown) + 40, 560),
             column_config={
-                "Churn probability (%)": st.column_config.ProgressColumn(
-                    "Churn probability (%)", min_value=0, max_value=100, format="%.2f%%"
-                ),
-                "Monthly charges (USD)": st.column_config.NumberColumn(format="$%.2f"),
+                "customer_id": "Müşteri ID",
+                "gender": "Cinsiyet",
+                "tenure_months": "Süre (ay)",
+                "contract_type": "Sözleşme",
+                "monthly_charges": st.column_config.NumberColumn("Aylık ücret", format="$%.2f"),
+                "prob": probability_column(),
+                "predicted_churn": "Tahmin",
+                "actual_churn": "Gerçek etiket",
             },
         )
+        if matching > len(frame):
+            st.caption(f"{matching:,} müşteriden en yüksek {len(frame):,} tanesi gösteriliyor.")
         st.download_button(
-            "Download filtered customer list",
-            display[columns].to_csv(index=False).encode("utf-8-sig"),
-            file_name=f"telecom_at_risk_{selected_model.lower().replace(' ', '_')}_{minimum_risk}pct.csv",
+            "⬇️  Listeyi CSV olarak indir",
+            shown.to_csv(index=False).encode("utf-8-sig"),
+            file_name=f"riskli_musteriler_{minimum}.csv",
             mime="text/csv",
         )
+    note("Bu liste modelin eğitimde görmediği test setinden gelir; gerçek etiket yalnızca karşılaştırma içindir.")
 
 
-# -----------------------------------------------------------------------------
-# PAGE 4 — PREDICTION REGISTER (new submitted profiles)
-# -----------------------------------------------------------------------------
+# =============================================================================
+# SAYFA 4 — Tahmin kayıtları
+# =============================================================================
 
-elif selected_page == "Prediction register":
+elif page_key == "register":
     page_header(
-        "OPERATIONS / SAVED ASSESSMENTS",
-        "Prediction register",
-        "Browse customer assessments submitted through this application and saved in PostgreSQL. These records are separate from the historical test set.",
+        "Kayıtlar",
+        "Kaydedilen tahminler",
+        "Arayüzden yapılan her tahmin PostgreSQL'deki live_customer_predictions tablosuna yazılır. "
+        "Bu sayfa o tabloyu okur.",
     )
-    filters = st.columns([1, 1, 2], vertical_alignment="bottom")
-    with filters[0]:
-        history_model = st.selectbox("Model filter", ["All"] + MODEL_NAMES, key="history_model_filter")
-    with filters[1]:
-        history_limit = st.selectbox("Records to retrieve", [10, 20, 50, 100], index=3, key="history_limit")
-    with filters[2]:
-        st.markdown('<div class="info-strip">Every submission creates a separate saved assessment, even when sample inputs are repeated.</div>', unsafe_allow_html=True)
+    c1, c2 = st.columns([1, 1])
+    model_filter = c1.selectbox("Model", ["All"] + MODEL_NAMES, format_func=lambda v: "Tümü" if v == "All" else v)
+    limit = c2.selectbox("Kayıt sayısı", [10, 20, 50, 100], index=3)
 
     try:
-        history = get_history(history_model, history_limit)
+        history = pd.DataFrame(get_history(model_filter, limit))
     except APIError as exc:
-        st.error(f"Could not retrieve the prediction register: {exc}")
+        st.error(f"Kayıtlar alınamadı: {exc}")
         st.stop()
 
-    history_df = pd.DataFrame(history)
-    if history_df.empty:
-        st.info("No saved customer assessments were found. Submit a new customer assessment to create the first record.")
+    if history.empty:
+        st.info("Henüz kayıt yok. 'Yeni müşteri tahmini' sayfasından ilk tahmini yapın.")
     else:
-        history_df["risk_percent"] = (pd.to_numeric(history_df["churn_probability"]) * 100).round(2)
-        counts = history_df["risk_level"].value_counts().to_dict()
-        summary_cols = st.columns(4)
-        summary_items = [
-            ("Rows retrieved", len(history_df), "Within the selected display limit", "#1b4963"),
-            ("High risk", int(counts.get("High", 0)), "Probability ≥ 70%", "#b64f4c"),
-            ("Medium risk", int(counts.get("Medium", 0)), "Probability ≥ 40% and < 70%", "#c28a35"),
-            ("Low risk", int(counts.get("Low", 0)), "Probability < 40%", "#287a60"),
-        ]
-        for col, item in zip(summary_cols, summary_items):
-            with col:
-                metric_card(item[0], f"{item[1]:,}", item[2], item[3])
-
-        history_df["created_at"] = pd.to_datetime(history_df["created_at"], utc=True, errors="coerce")
-        history_df["Created at (Istanbul)"] = history_df["created_at"].dt.tz_convert("Europe/Istanbul").dt.strftime("%Y-%m-%d %H:%M")
-        renamed = history_df.rename(
-            columns={
-                "prediction_id": "Prediction ID",
+        counts = history["risk_level"].value_counts()
+        kpi_row([
+            ("Kayıt", f"{len(history):,}", "Seçili filtreye göre", "🗂️", "#eef2ff"),
+            ("Yüksek risk", f'{int(counts.get("High", 0)):,}', "≥ %70", "🔴", "#ffe4e6"),
+            ("Orta risk", f'{int(counts.get("Medium", 0)):,}', "%40 – %70", "🟠", "#fef3c7"),
+            ("Düşük risk", f'{int(counts.get("Low", 0)):,}', "< %40", "🟢", "#d1fae5"),
+        ])
+        st.write("")
+        history["prob"] = (pd.to_numeric(history["churn_probability"]) * 100).round(1)
+        history["time"] = (
+            pd.to_datetime(history["created_at"], utc=True, errors="coerce")
+            .dt.tz_convert("Europe/Istanbul").dt.strftime("%d.%m.%Y %H:%M")
+        )
+        history["risk"] = history["risk_level"].map(RISK_TR)
+        shown = history[["prediction_id", "time", "model_name", "prob", "risk",
+                         "contract_type", "monthly_charges", "tenure_months"]]
+        st.dataframe(
+            shown,
+            width="stretch",
+            hide_index=True,
+            column_config={
+                "prediction_id": "Kayıt ID",
+                "time": "Tarih (İstanbul)",
                 "model_name": "Model",
-                "predicted_churn": "Predicted churn",
-                "risk_level": "Risk level",
-                "risk_percent": "Churn probability (%)",
-                "contract_type": "Contract",
-                "monthly_charges": "Monthly charges (USD)",
-                "tenure_months": "Tenure (months)",
-            }
-        )
-        wanted = [
-            "Prediction ID", "Created at (Istanbul)", "Model", "Churn probability (%)",
-            "Predicted churn", "Risk level", "Contract", "Monthly charges (USD)", "Tenure (months)",
-        ]
-        visible = [column for column in wanted if column in renamed.columns]
-        st.dataframe(
-            renamed[visible],
-            use_container_width=True,
-            hide_index=True,
-            column_config={
-                "Churn probability (%)": st.column_config.ProgressColumn(
-                    "Churn probability (%)", min_value=0, max_value=100, format="%.2f%%"
-                ),
-                "Monthly charges (USD)": st.column_config.NumberColumn(format="$%.2f"),
+                "prob": probability_column(),
+                "risk": "Risk",
+                "contract_type": "Sözleşme",
+                "monthly_charges": st.column_config.NumberColumn("Aylık ücret", format="$%.2f"),
+                "tenure_months": "Süre (ay)",
             },
         )
         st.download_button(
-            "Download prediction register",
-            renamed[visible].to_csv(index=False).encode("utf-8-sig"),
-            file_name="telecom_prediction_register.csv",
+            "⬇️  Kayıtları CSV olarak indir",
+            shown.to_csv(index=False).encode("utf-8-sig"),
+            file_name="tahmin_kayitlari.csv",
             mime="text/csv",
         )
 
 
-# -----------------------------------------------------------------------------
-# PAGE 5 — MODEL EVALUATION
-# -----------------------------------------------------------------------------
+# =============================================================================
+# SAYFA 5 — Model değerlendirme
+# =============================================================================
 
-elif selected_page == "Model evaluation":
+elif page_key == "evaluation":
     page_header(
-        "MODEL PERFORMANCE / VALIDATION",
-        "Model evaluation",
-        "Compare Logistic Regression and Random Forest using the recorded held-out test results, then inspect the selected model's classification errors.",
+        "Performans",
+        "Model değerlendirme",
+        "Logistic Regression ve Random Forest aynı eğitim / test ayrımıyla eğitildi. "
+        "Metrikler model_runs tablosundan okunur.",
     )
-
-    table_rows = []
-    for model in models_data:
-        table_rows.append(
-            {
-                "Model": model["algorithm_name"],
-                "Training records": int(model["training_rows"]),
-                "Test records": int(model["testing_rows"]),
-                "Accuracy (%)": round(float(model["accuracy"]) * 100, 2),
-                "Precision (%)": round(float(model["precision_score"]) * 100, 2),
-                "Recall (%)": round(float(model["recall_score"]) * 100, 2),
-                "F1-score (%)": round(float(model["f1_score"]) * 100, 2),
-            }
-        )
-    comparison_df = pd.DataFrame(table_rows)
-
-    section_heading("Side-by-side results", "Same 80/20 stratified split")
+    table = pd.DataFrame([
+        {
+            "Model": m["algorithm_name"],
+            "Accuracy": float(m["accuracy"]) * 100,
+            "Precision": float(m["precision_score"]) * 100,
+            "Recall": float(m["recall_score"]) * 100,
+            "F1-score": float(m["f1_score"]) * 100,
+            "Eğitim süresi (sn)": m.get("training_seconds"),
+            "Eğitim / Test": f'{int(m["training_rows"]):,} / {int(m["testing_rows"]):,}',
+        }
+        for m in models_data
+    ])
+    percent = st.column_config.NumberColumn(format="%.2f%%")
     st.dataframe(
-        comparison_df,
-        use_container_width=True,
+        table,
+        width="stretch",
         hide_index=True,
         column_config={
-            "Accuracy (%)": st.column_config.NumberColumn(format="%.2f%%"),
-            "Precision (%)": st.column_config.NumberColumn(format="%.2f%%"),
-            "Recall (%)": st.column_config.NumberColumn(format="%.2f%%"),
-            "F1-score (%)": st.column_config.NumberColumn(format="%.2f%%"),
+            "Accuracy": percent, "Precision": percent, "Recall": percent, "F1-score": percent,
+            "Eğitim süresi (sn)": st.column_config.NumberColumn(format="%.2f"),
         },
     )
 
-    section_heading("Metric comparison", "Values are shown as percentages")
+    section("Metrik karşılaştırması", "Yüzde olarak")
     with st.container(border=True):
-        st.altair_chart(model_comparison_chart(models_data), use_container_width=True, theme=None)
+        st.altair_chart(comparison_chart(models_data), width="stretch", theme=None)
 
     try:
-        selected_summary = get_summary(selected_model)
+        summary = get_summary(selected_model)
     except APIError as exc:
-        st.error(f"Could not load the selected model's classification summary: {exc}")
+        st.error(f"Model özeti yüklenemedi: {exc}")
         st.stop()
 
-    section_heading("Classification errors", selected_model)
-    matrix = confusion_matrix_frame(selected_summary)
-    c1, c2 = st.columns([1.05, 1.3], gap="large")
+    section("Hatalar", selected_model)
+    c1, c2 = st.columns([1.3, 1], gap="large")
     with c1:
         with st.container(border=True):
-            st.markdown('<div class="panel-title">Confusion matrix</div><div class="panel-note">Actual labels are the rows; predictions are the columns.</div>', unsafe_allow_html=True)
-            st.dataframe(matrix, use_container_width=True)
+            card_header("Karışıklık matrisi", "Mor: doğru tahmin · Pembe: hatalı tahmin")
+            st.altair_chart(confusion_chart(summary), width="stretch", theme=None)
     with c2:
-        metric_card("False positives", f'{int(selected_summary["false_positive_count"]):,}', "Predicted churn, but actual label was No", "#c28a35")
+        kpi("Yanlış alarm (False positive)", f'{int(summary["false_positive_count"]):,}',
+            "Ayrılacak dendi ama kaldı", "⚠️", "#fef3c7")
         st.write("")
-        metric_card("False negatives", f'{int(selected_summary["false_negative_count"]):,}', "Actual churn, but the model predicted No", "#b64f4c")
+        kpi("Kaçırılan (False negative)", f'{int(summary["false_negative_count"]):,}',
+            "Ayrıldı ama model fark etmedi", "🚨", "#ffe4e6")
 
-    section_heading("What the metrics mean")
-    interpretation_cols = st.columns(3)
-    interpretations = [
-        ("Precision", "Of the customers flagged as likely to churn, how many actually churned in the historical test set?"),
-        ("Recall", "Of all customers who actually churned in the test set, how many did the model detect?"),
-        ("F1-score", "A single score that balances precision and recall. It is useful when both missed churn and unnecessary alerts matter."),
+    section("Metrikler ne anlatıyor?")
+    explain = [
+        ("Accuracy", "Tüm tahminlerin yüzde kaçı doğru."),
+        ("Precision", "'Ayrılacak' denen müşterilerin yüzde kaçı gerçekten ayrıldı."),
+        ("Recall", "Gerçekten ayrılan müşterilerin yüzde kaçını model yakaladı."),
+        ("F1-score", "Precision ve recall'un dengeli ortalaması."),
     ]
-    for col, (title, text_value) in zip(interpretation_cols, interpretations):
+    for col, (title, body) in zip(st.columns(4, gap="medium"), explain):
         with col:
-            st.markdown(
-                f'<div class="panel"><div class="panel-title">{title}</div><div class="panel-note" style="margin:0">{text_value}</div></div>',
-                unsafe_allow_html=True,
-            )
-    st.markdown(
-        '<div class="info-strip" style="margin-top:1rem">The figures above are evaluation metrics from the historical held-out test set. They do not describe future performance unless the model is evaluated on new, unseen data.</div>',
-        unsafe_allow_html=True,
+            with st.container(border=True):
+                card_header(title, body)
+    st.write("")
+    note("Churn sınıfı az olduğu için (yaklaşık %27) yalnızca accuracy yanıltıcı olabilir. "
+         "Bu yüzden recall ve F1-score de raporlanır; iki modelde de class_weight='balanced' kullanıldı.")
+
+
+# =============================================================================
+# SAYFA 6 — Veritabanı ve veri akışı
+# =============================================================================
+
+elif page_key == "database":
+    page_header(
+        "Mimari",
+        "Veritabanı ve veri akışı",
+        "Veri ile model arasındaki iki yönlü akış: veri PostgreSQL'den okunur, "
+        "sonuçlar tekrar PostgreSQL'e yazılır.",
     )
 
+    steps = [
+        ("1", "Veri saklama", "Kaggle verisi 3 normalize tabloya aktarıldı.", True),
+        ("2", "SQL ile çekme", "JOIN sorgusu ile tek tabloya birleştirilir.", True),
+        ("3", "Ön işleme", "Eksik değer temizliği, StandardScaler, One-Hot.", False),
+        ("4", "Algoritma", "Logistic Regression ve Random Forest.", False),
+        ("5", "Eğitim ve test", "Stratified eğitim / test ayrımı, 4 metrik.", False),
+        ("6", "Sonuçları geri yazma", "model_runs, churn_predictions, live_customer_predictions.", True),
+    ]
+    st.markdown(
+        '<div class="steps">' + "".join(
+            f'<div class="step{" db" if is_db else ""}"><div class="step-no">{no}</div>'
+            f'<div class="step-title">{esc(t)}</div><div class="step-text">{esc(d)}</div></div>'
+            for no, t, d, is_db in steps
+        ) + "</div>",
+        unsafe_allow_html=True,
+    )
+    st.caption("Turkuaz adımlar veritabanında, mor adımlar Python / scikit-learn tarafında gerçekleşir.")
 
-# -----------------------------------------------------------------------------
-# Footer
-# -----------------------------------------------------------------------------
+    try:
+        overview = get_database_overview()
+    except APIError as exc:
+        st.error(f"Veritabanı yapısı okunamadı: {exc}")
+        st.stop()
 
-render_footer()
+    section("Tablolar", "Satır sayıları canlı olarak PostgreSQL'den okunur")
+    tables = overview.get("tables", [])
+    for start in range(0, len(tables), 3):
+        for col, t in zip(st.columns(3, gap="medium"), tables[start:start + 3]):
+            with col:
+                st.markdown(
+                    f'<div class="table-card"><div class="table-name">{esc(t["table_name"])}</div>'
+                    f'<div class="table-desc">{esc(t["description"])} · {len(t["columns"])} sütun</div>'
+                    f'<div class="table-rows">{int(t["row_count"]):,} <span style="font-size:.8rem;'
+                    f'color:#64748b;font-weight:500">satır</span></div></div>',
+                    unsafe_allow_html=True,
+                )
+                with st.expander("Sütunlar"):
+                    st.dataframe(
+                        pd.DataFrame(t["columns"]).rename(columns={"name": "Sütun", "type": "Tip"}),
+                        width="stretch", hide_index=True,
+                    )
+        st.write("")
+
+    left, right = st.columns([1.2, 1], gap="large")
+    with left:
+        section("Modelin kullandığı SQL sorgusu", "sql/training_query.sql")
+        st.code(overview.get("training_query", ""), language="sql")
+    with right:
+        section("İndeksler", "pg_indexes")
+        indexes = pd.DataFrame(overview.get("indexes", []))
+        if not indexes.empty:
+            st.dataframe(
+                indexes[["tablename", "indexname"]].rename(columns={"tablename": "Tablo", "indexname": "İndeks"}),
+                width="stretch", hide_index=True, height=420,
+            )
+
+    section("Veri yapısının işlem süresine etkisi", "benchmark_data_structure.py")
+    try:
+        bench = get_benchmark()
+    except APIError:
+        bench = {"available": False}
+    if not bench.get("available"):
+        note("Henüz ölçüm yok. Ölçümü görmek için <code>python benchmark_data_structure.py</code> çalıştırın.")
+    else:
+        rows = [
+            {"Yapı": name, "Ortalama süre (ms)": r["median_fetch_ms"], "PostgreSQL çalışma (ms)": r["db_execution_ms"]}
+            for name, r in bench["timing"].items()
+        ]
+        frame = pd.DataFrame(rows)
+        c1, c2 = st.columns([1.2, 1], gap="large")
+        with c1:
+            with st.container(border=True):
+                chart = alt.Chart(frame).mark_bar(cornerRadiusEnd=6, size=26, color=COLORS["primary"]).encode(
+                    y=alt.Y("Yapı:N", title=None, axis=alt.Axis(labelLimit=260, labelFontSize=12)),
+                    x=alt.X("PostgreSQL çalışma (ms):Q", title="PostgreSQL çalışma süresi (ms)"),
+                    tooltip=list(frame.columns),
+                )
+                st.altair_chart(chart_base(chart.properties(height=200)), width="stretch", theme=None)
+        with c2:
+            st.dataframe(frame, width="stretch", hide_index=True)
+            acc = bench.get("accuracy", {})
+            same = len({str(v) for v in acc.values()}) == 1 if acc else False
+            note(
+                f"Her sorgu {bench.get('repeats', '?')} kez çalıştırıldı. JOIN, veritabanında daha fazla iş "
+                "gerektirir; ancak 7.043 satırda fark milisaniye düzeyindedir. "
+                + ("Model doğruluğu iki yapıda da aynıdır, çünkü model aynı değerleri görür." if same else "")
+            )
+
+
+# =============================================================================
+# Alt bilgi
+# =============================================================================
+
+st.markdown(
+    '<div style="margin-top:2.5rem;padding-top:1rem;border-top:1px solid #e2e8f0;display:flex;'
+    'justify-content:space-between;flex-wrap:wrap;gap:.5rem;color:#94a3b8;font-size:.8rem">'
+    "<span>ChurnScope · Telekom müşteri kaybı tahmin sistemi</span>"
+    "<span>PostgreSQL · Flask REST API · scikit-learn · Streamlit · Docker</span></div>",
+    unsafe_allow_html=True,
+)

@@ -1,3 +1,4 @@
+import json
 import os
 from functools import lru_cache
 from pathlib import Path
@@ -176,6 +177,8 @@ class ModelMetricSchema(Schema):
     precision_score = fields.Float()
     recall_score = fields.Float()
     f1_score = fields.Float()
+    data_fetch_seconds = fields.Float(allow_none=True)
+    training_seconds = fields.Float(allow_none=True)
     created_at = fields.DateTime(allow_none=True)
 
 
@@ -258,6 +261,18 @@ CREATE TABLE IF NOT EXISTS live_customer_predictions (
 """)
 
 
+def ensure_live_table():
+    """Create the live prediction table once at start-up if it is missing."""
+    try:
+        with get_engine().begin() as connection:
+            connection.execute(CREATE_LIVE_TABLE)
+    except (SQLAlchemyError, ValueError):
+        app.logger.warning("Live prediction table could not be checked at start-up.")
+
+
+ensure_live_table()
+
+
 # ---------------------------------------------------------
 # Endpoints
 # ---------------------------------------------------------
@@ -283,7 +298,8 @@ class ModelMetricsResource(MethodView):
         query = text("""
             SELECT DISTINCT ON (algorithm_name)
                 model_run_id, algorithm_name, training_rows, testing_rows,
-                accuracy, precision_score, recall_score, f1_score, created_at
+                accuracy, precision_score, recall_score, f1_score,
+                data_fetch_seconds, training_seconds, created_at
             FROM model_runs
             ORDER BY algorithm_name, model_run_id DESC;
         """)
@@ -305,7 +321,8 @@ class ModelSummaryResource(MethodView):
         query = text("""
             SELECT
                 mr.model_run_id, mr.algorithm_name, mr.training_rows, mr.testing_rows,
-                mr.accuracy, mr.precision_score, mr.recall_score, mr.f1_score, mr.created_at,
+                mr.accuracy, mr.precision_score, mr.recall_score, mr.f1_score,
+                mr.data_fetch_seconds, mr.training_seconds, mr.created_at,
                 COUNT(cp.prediction_id)::INTEGER AS prediction_count,
                 COUNT(cp.prediction_id) FILTER (WHERE cp.predicted_churn = 'Yes')::INTEGER AS predicted_churn_count,
                 COUNT(cp.prediction_id) FILTER (WHERE cp.actual_churn = 'Yes')::INTEGER AS actual_churn_count,
@@ -446,7 +463,6 @@ class CustomerPredictionResource(MethodView):
 
         try:
             with get_engine().begin() as connection:
-                connection.execute(CREATE_LIVE_TABLE)
                 model_run_id = connection.execute(
                     text("SELECT MAX(model_run_id) FROM model_runs WHERE algorithm_name = :name"),
                     {"name": model_name},
@@ -510,6 +526,78 @@ class PredictionHistoryResource(MethodView):
         except SQLAlchemyError:
             app.logger.exception("Could not retrieve prediction history.")
             abort(500, message="Could not retrieve prediction history.")
+
+
+# ---------------------------------------------------------
+# Database structure and benchmark (used by the "Database & pipeline" page)
+# ---------------------------------------------------------
+PROJECT_TABLES = [
+    ("customers", "Customer demographics"),
+    ("subscriptions", "Contract, billing and churn label"),
+    ("service_details", "Telecom services"),
+    ("model_runs", "Model metrics per training run"),
+    ("churn_predictions", "Test-set predictions written back by training"),
+    ("live_customer_predictions", "Predictions for new customers from the UI"),
+]
+SQL_DIR = PROJECT_DIR / "sql"
+
+
+@bp.route("/database/overview")
+class DatabaseOverviewResource(MethodView):
+    def get(self):
+        """Return tables, row counts, indexes and the training SQL query."""
+        tables = []
+        try:
+            with get_engine().connect() as connection:
+                for name, description in PROJECT_TABLES:
+                    exists = connection.execute(
+                        text("SELECT to_regclass(:name) IS NOT NULL"), {"name": f"public.{name}"}
+                    ).scalar_one()
+                    if not exists:
+                        continue
+                    # Table names come from the fixed list above, never from the request.
+                    rows = connection.execute(text(f"SELECT COUNT(*) FROM {name}")).scalar_one()
+                    columns = connection.execute(text("""
+                        SELECT column_name, data_type
+                        FROM information_schema.columns
+                        WHERE table_schema = 'public' AND table_name = :name
+                        ORDER BY ordinal_position
+                    """), {"name": name}).all()
+                    tables.append({
+                        "table_name": name,
+                        "description": description,
+                        "row_count": int(rows),
+                        "columns": [{"name": c, "type": t} for c, t in columns],
+                    })
+                indexes = connection.execute(text("""
+                    SELECT tablename, indexname, indexdef
+                    FROM pg_indexes
+                    WHERE schemaname = 'public'
+                    ORDER BY tablename, indexname
+                """)).mappings().all()
+        except SQLAlchemyError:
+            app.logger.exception("Could not read database structure.")
+            abort(500, message="Could not read database structure.")
+
+        query_path = SQL_DIR / "training_query.sql"
+        return {
+            "tables": tables,
+            "indexes": [dict(row) for row in indexes],
+            "training_query": query_path.read_text(encoding="utf-8") if query_path.exists() else "",
+        }
+
+
+@bp.route("/benchmark")
+class BenchmarkResource(MethodView):
+    def get(self):
+        """Return the latest data-structure benchmark (results/benchmark.json)."""
+        path = PROJECT_DIR / "results" / "benchmark.json"
+        if not path.exists():
+            return {"available": False}
+        with open(path, encoding="utf-8") as file:
+            data = json.load(file)
+        data["available"] = True
+        return data
 
 
 api.register_blueprint(bp)
