@@ -9,7 +9,7 @@ Seçtiğim senaryo: PostgreSQL üzerinden çekilen veri ile sınıflandırma mod
 
 - Medium yazısı: https://medium.com/@240404941/telekom-m%C3%BC%C5%9Fteri-kayb%C4%B1n%C4%B1-tahmin-etmek-postgresql-ile-makine-%C3%B6%C4%9Frenmesini-birle%C5%9Ftirdi%C4%9Fim-ders-projesi-66088c34acf6
 
-- Demo videosu: (link eklenecek)
+- Demo videosu: (https://youtu.be/jq21ZgPj6Dc)
 
 ## Veri seti
 
